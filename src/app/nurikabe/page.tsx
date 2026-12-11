@@ -265,40 +265,11 @@ class Field {
     }
   }
 
-  // 離れ小島が到達可能範囲に含まれているかチェック,含まれてない場合Trueを返す
-  // そのマスが壁になると小部屋に到達しない場合、Trueを返す
-  isNeedCellForDetachedIslands(island: Island, reachable: Set<number>): boolean {
-    if (island.detachedConfirmedCells.length === 0) {
-      return false;
-    }
-    for (const di of island.detachedConfirmedCells) {
-      // 離れ小島が到達可能範囲に隣接しているか
-      const isolated = this.isDetachedIslandsAdjacentFromReachable(di, reachable);
-      if (!isolated) return true;
-    }
-
-    return false;
-  }
-
-  // 離れ小島が到達可能セルに隣接しているかチェック
-  isDetachedIslandsAdjacentFromReachable(detachedIsland : Island, reachable: Set<number>): boolean {
-    // 離れ小島の隣接マスが到達可能マスに含まれているかチェック
-    const diHashes = detachedIsland.confirmedCells.edgecells;
-    for (const hash of diHashes) {
-      const pos = Position.fromHash(hash);
-      const adjacents = this.getAdjacentPositions(pos.x, pos.y);
-      for (const adjPos of adjacents) {
-        if (reachable.has(adjPos.toHash())) {
-          return true;
-        }
-      }
-    }
-  
-    return false;
-  }
-
   // 離れ小島を島にマージする処理
   mergeIslandDetached(targetIsland: Island, detachedIsland: Island): void {
+    if (detachedIsland.detachedConfirmedCells.length === 1 && detachedIsland.detachedConfirmedCells[0] !== targetIsland) {
+      throw new ContradictionError("離れ小島が別の数字の部屋につながっています");
+    }
     // 離れ小島のすべてのセルを島に追加
     for (const h of detachedIsland.confirmedCells.cells) {
       // 仮オーナーが島に結合される場合は理由は入れない(仮オーナーの理由を引き継ぐ)
@@ -325,6 +296,11 @@ class Field {
       disappearingIsland = island1;
     }
 
+    const owners = [island1, island2]
+      .filter(di => di.detachedConfirmedCells.length === 1)
+      .map(di => di.detachedConfirmedCells[0]);
+    if (new Set(owners).size > 1) throw new ContradictionError("異なる部屋の離れ小島が隣接しています");
+
     for (const h of disappearingIsland.confirmedCells.cells) {
       // hashからPositionを取得して、そのセルのownerIslandを更新
       const pos = Position.fromHash(h);
@@ -336,6 +312,12 @@ class Field {
     // 消滅側の離れ小島の情報を消す
     for(const di of disappearingIsland.detachedConfirmedCells){
       di.detachedConfirmedCells = di.detachedConfirmedCells.filter(detachedIsland => detachedIsland !== disappearingIsland);
+    }
+
+    absorbingIsland.detachedConfirmedCells = [...new Set(owners)];
+    const owner = owners[0];
+    if (owner && !owner.detachedConfirmedCells.includes(absorbingIsland)) {
+      owner.detachedConfirmedCells.push(absorbingIsland);
     }
 
     // detachedIslandsから消滅側のグループを削除
@@ -441,21 +423,6 @@ class Field {
     if (reason && cell.reason === "") cell.reason = reason;
   }
 
-  // 到達可能な未確定セルを収集
-  collectReachableCells(island: Island, cellgroup: CellGroup, reachable: Set<number>, processed: Set<number>, restsize: number): void {
-    for (const hash of cellgroup.getAdjacent()) {
-      if (processed.has(hash)) continue;
-      processed.add(hash);
-
-      const adjPos = Position.fromHash(hash);
-
-      // 未確定マスで、他のオーナーに隣接していない場合
-      if (!this.isAdjacentToOtherOwner(adjPos.x, adjPos.y, island, restsize)) {
-        reachable.add(hash);
-      }
-    }
-  }
-
   // 到達可能な未確定セルを収集（仮オーナー用）
   collectReachableCellsPreowner(cellgroup: CellGroup, reachable: Set<number>, processed: Set<number>): void {
     for (const hash of cellgroup.getAdjacent()) {
@@ -507,7 +474,7 @@ class Field {
       if (island.isFixed) continue;
 
       // 確定マスと部屋サイズが同じ場合、固定する
-      if (island.confirmedCells.size() === island.roomSize) {
+      if (island.confirmedCells.size() === island.roomSize && island.detachedConfirmedCells.length === 0) {
         // 部屋を囲む壁を確定
         if (this.fixIslandAndSurroundWithWalls(island)) {
           changed = true;
@@ -515,30 +482,6 @@ class Field {
         continue;
       }
 
-      //離れ小島と到達可能セルを含めたサイズが部屋サイズと同じ場合、確定マスに追加
-      const totalcell : Set<number> = new Set<number>();
-      island.reachableCells.getAllCells().forEach(hash => totalcell.add(hash));
-      for (const di of island.detachedConfirmedCells) {
-        di.confirmedCells.cells.forEach(hash => totalcell.add(hash));
-      }
-      if (totalcell.size === island.roomSize) {
-        // 離れ小島を確定マスに変更
-        for (const di of island.detachedConfirmedCells) {
-          for (const hash of di.confirmedCells.cells) {
-            this.confirmCellForIsland(hash, island, "離れ小島が部屋サイズに達したため確定");
-          }
-        }
-        island.detachedConfirmedCells = [];
-
-        for (const hash of island.reachableCells.getCellsExcludingConfirmed()) {
-          this.confirmCellForIsland(hash, island, "到達可能セル数と部屋サイズが同じのため確定");
-        }
-        // 部屋を囲む壁を確定
-        if (this.fixIslandAndSurroundWithWalls(island)) {
-          changed = true;
-        }
-        continue;
-      }
     }
 
     return changed;
@@ -620,61 +563,142 @@ class Field {
     return false;
   }
 
-  // 到達可能リストを計算し、島を固定する処理
-  calculateReachableAndFixIslands(): boolean {
-    let changed = false;
+  // 数字側の確定マスからの距離を求め、部屋サイズ内の探索範囲を作る。
+  roomDistances(island: Island): Map<number, number> {
+    const queue = [...island.confirmedCells.cells];
+    const distances = new Map(queue.map(hash => [hash, 0]));
+    const maxDistance = island.roomSize - queue.length;
+    const belongsElsewhere = (cell: Cell) => {
+      const owner = cell.ownerIsland;
+      if (!owner || owner === island) return false;
+      if (cell.type !== 'preowner') return true;
+      return owner.detachedConfirmedCells.length === 1 && owner.detachedConfirmedCells[0] !== island;
+    };
 
-    for (const island of this.islands) {
-      if (island.isFixed) continue;
-      const processed = new Set<number>(island.confirmedCells.cells);
-      
-      // あと何部屋追加できるか
-      const roomsLeft = island.remainingRoomSize();
-
-      island.reachableCells.clear();
-      
-      // 距離0: confirmedCellsのセル
-      island.confirmedCells.cells.forEach(hash => {
-        island.reachableCells.addCellAtDistance(0, hash);
-      });
-
-      // 距離ごとに拡張
-      for(let distance = 1; distance <= roomsLeft; distance++) {
-        const reachableCells = new Set<number>();
-        const prevDistanceCells = island.reachableCells.getCellsAtDistance(distance - 1);
-        
-        // 前の距離のセルから隣接セルを探索
-        const tempGroup = new CellGroup();
-        tempGroup.cells = new Set(prevDistanceCells);
-        tempGroup.edgecells = new Set(prevDistanceCells);
-        tempGroup.search = (x: number, y: number) => {
-          return this.getReachableOwners(x, y, island);
-        };
-        
-        this.collectReachableCells(island, tempGroup, reachableCells, processed, roomsLeft - distance + 1);
-        reachableCells.forEach(cell => {
-          island.reachableCells.addCellAtDistance(distance, cell);
-          processed.add(cell);
-        });
+    for (let i = 0; i < queue.length; i++) {
+      const hash = queue[i];
+      const distance = distances.get(hash)!;
+      if (distance >= maxDistance) continue;
+      const pos = Position.fromHash(hash);
+      for (const next of this.getAdjacentPositions(pos.x, pos.y)) {
+        const nextHash = next.toHash();
+        if (distances.has(nextHash)) continue;
+        const cell = this.cells[next.y][next.x];
+        if (cell.type === 'wall' || belongsElsewhere(cell)) continue;
+        if (this.getAdjacentPositions(next.x, next.y).some(p => belongsElsewhere(this.cells[p.y][p.x]))) continue;
+        distances.set(nextHash, distance + 1);
+        queue.push(nextHash);
       }
-      // 到達部屋のサイズが部屋サイズより小さい場合は矛盾
+    }
+    return distances;
+  }
 
-      const totalsize = island.reachableCells.size() + island.detachedSize();
-      if (totalsize< island.roomSize) {
-        throw new ContradictionError(`到達可能セル矛盾: ${formatPosition(island.x, island.y)}の部屋の到達可能セルが部屋サイズに満たしていません`);
-      }
-
-      // 到達可能セルと部屋サイズが同じで、離れ小島がない場合、確定マスに追加
-      if (totalsize === island.roomSize) {
-       for (const hash of island.reachableCells.getCellsExcludingConfirmed()) {
-          this.confirmCellForIsland(hash, island, "到達可能セル数と部屋サイズが同じのため確定");
-        }
-        changed = true;
-      }
-
+  // 連結形を重複なく伸ばす。白マスに触れた時点で、その白マスも部屋に含める。
+  reachableRoomShapes(island: Island, distances: Map<number, number>): Set<number> {
+    const required = new Set(island.detachedConfirmedCells.flatMap(di => [...di.confirmedCells.cells]));
+    const neighbors = new Map<number, number[]>();
+    const whiteNeighbors = new Map<number, number[]>();
+    for (const hash of distances.keys()) {
+      const pos = Position.fromHash(hash);
+      const adjacent = this.getAdjacentPositions(pos.x, pos.y);
+      neighbors.set(hash, adjacent.map(p => p.toHash()).filter(h => distances.has(h)));
+      whiteNeighbors.set(hash, adjacent.filter(p => this.cells[p.y][p.x].type === 'preowner').map(p => p.toHash()));
     }
 
-    return changed;
+    if ([...required].some(h => !distances.has(h))) return new Set();
+    const white = new Set([...whiteNeighbors.values()].flat());
+    const reachable = new Set<number>();
+    const search = (room: Set<number>, frontier: Set<number>, excluded: Set<number>) => {
+      if (room.size === island.roomSize) {
+        if ([...required].every(hash => room.has(hash))) {
+          for (const hash of room) reachable.add(hash);
+        }
+        return;
+      }
+      // すべての白マスを取り込んだ後は、残りの距離だけ幅優先で伸ばせる。
+      if ([...white].every(h => room.has(h)) && [...required].every(h => room.has(h))) {
+        const extension = new Set(room);
+        let layer = [...frontier];
+        for (let d = 1; d <= island.roomSize - room.size && layer.length; d++) {
+          const next = new Set<number>();
+          for (const h of layer) extension.add(h);
+          for (const h of layer) {
+            for (const n of neighbors.get(h)!) {
+              if (!extension.has(n) && !excluded.has(n)) next.add(n);
+            }
+          }
+          layer = [...next];
+        }
+        if (extension.size >= island.roomSize) {
+          for (const h of extension) reachable.add(h);
+        }
+        return;
+      }
+      for (const hash of frontier) {
+        frontier.delete(hash);
+        const expanded = new Set(room);
+        const added = [hash];
+        for (let i = 0; i < added.length; i++) {
+          const next = added[i];
+          if (expanded.has(next)) continue;
+          if (excluded.has(next) || !distances.has(next)) break;
+          expanded.add(next);
+          added.push(...whiteNeighbors.get(next)!);
+        }
+        if (added.every(h => expanded.has(h)) &&
+            expanded.size + [...required].filter(h => !expanded.has(h)).length <= island.roomSize) {
+          const nextFrontier = new Set(frontier);
+          for (const h of added) {
+            for (const n of neighbors.get(h)!) {
+              if (!expanded.has(n) && !excluded.has(n)) nextFrontier.add(n);
+            }
+          }
+          for (const h of added) nextFrontier.delete(h);
+          search(expanded, nextFrontier, new Set(excluded));
+          if (reachable.size === distances.size) return;
+        }
+        // 以後の兄弟分岐ではこのマスを使わない。
+        excluded.add(hash);
+        if (required.has(hash)) break;
+      }
+    };
+
+    const core = island.confirmedCells.cells;
+    const frontier = new Set([...core].flatMap(h => neighbors.get(h)!).filter(h => !core.has(h)));
+    search(core, frontier, new Set());
+    return reachable;
+  }
+
+  calculateReachableAndFixIslands(): boolean {
+    for (const island of this.islands) {
+      if (island.isFixed) continue;
+      const distances = this.roomDistances(island);
+      const hasDetached = island.detachedConfirmedCells.length > 0 || [...distances.keys()].some(hash => {
+        const pos = Position.fromHash(hash);
+        return this.getAdjacentPositions(pos.x, pos.y).some(p => this.cells[p.y][p.x].type === 'preowner');
+      });
+      const reachable = hasDetached ? this.reachableRoomShapes(island, distances) : new Set(distances.keys());
+      if (reachable.size < island.roomSize || island.confirmedCells.size() > island.roomSize) {
+        throw new ContradictionError(`到達可能セル矛盾: ${formatPosition(island.x, island.y)}の部屋を数字の大きさにできません`);
+      }
+      island.reachableCells.clear();
+      for (const hash of reachable) island.reachableCells.addCellAtDistance(distances.get(hash)!, hash);
+
+      if (reachable.size === island.roomSize && island.confirmedCells.size() < island.roomSize) {
+        for (const hash of reachable) {
+          if (island.confirmedCells.cells.has(hash)) continue;
+          const pos = Position.fromHash(hash);
+          const cell = this.cells[pos.y][pos.x];
+          if (cell.type === 'preowner' && cell.ownerIsland) {
+            this.mergeIslandDetached(island, cell.ownerIsland);
+          } else {
+            this.confirmCellForIsland(hash, island, "到達可能セル数と部屋サイズが同じのため確定");
+          }
+        }
+        return true;
+      }
+    }
+    return false;
   }
 
   // オーナー部屋から到達不可能なセルを壁に確定する処理
@@ -709,7 +733,7 @@ class Field {
 
   // 壁仮定による確定セル判定処理
   checkWallAssumption(): boolean {
-    let changed = false;
+
 
     for (const island of this.islands) {
       if (island.isFixed) continue;
@@ -729,8 +753,7 @@ class Field {
         const onlyHash = Array.from(distance1Cells)[0];
         const pos = Position.fromHash(onlyHash);
         this.addConfirmedCell(pos.x, pos.y, "距離1が1マスだけのため確定");
-        changed = true;
-        continue;
+        return true;
       }
 
       // n=1からトータル部屋数まで繰り返す
@@ -751,13 +774,15 @@ class Field {
         const cellsAtDistanceN = island.reachableCells.getCellsAtDistance(n);
         
         for (const assumedWallHash of cellsAtDistanceN) {
+          const assumed = Position.fromHash(assumedWallHash);
+          if (this.cells[assumed.y][assumed.x].type !== 'undecided') continue;
           // この壁を仮定した状態で、残りの到達可能なセルの数を調べる
           const reachable = this.countReachableWithoutCell(island, assumedWallHash);
           // 離れ小島にとって必要なマスかチェック
-          const isNeedCell = this.isNeedCellForDetachedIslands(island, reachable);
+          const isNeedCell = island.detachedConfirmedCells.some(di => !reachable.has(di.hash));
 
           // もし到達可能なセル数が残りの部屋数未満なら、このセルは確定セル
-          if (isNeedCell || reachable.size < remainingRoomSize) {
+          if (isNeedCell || reachable.size + island.confirmedCells.size() < island.roomSize) {
             const pos = Position.fromHash(assumedWallHash);
             if (n === 1) {
               // 距離1なら確定セルとして登録
@@ -774,40 +799,31 @@ class Field {
                 }
               }
             }
-            changed = true;
+            return true;
           }
         }
       }
     }
 
-    return changed;
+    return false;
   }
 
   // 指定したセルを壁と仮定した場合、島から到達可能なセルを求める
   countReachableWithoutCell(island: Island, excludeHash: number): Set<number> {
-    const processed = new Set<number>([...island.confirmedCells.cells]);
+    const candidates = island.reachableCells.getCellsExcludingConfirmed();
+    candidates.delete(excludeHash);
     const reachable = new Set<number>();
-
-    // 特定のセルを除いても到達可能セルを探索
-    for(let distance = 1; distance <= island.reachableCells.getMaxDistance(); distance++) {
-      const distanceCells = island.reachableCells.getCellsAtDistance(distance);
-
-      for (const hash of distanceCells) {
-        if (hash === excludeHash) continue;
-        const pos = Position.fromHash(hash);
-        const adjacents = this.getAdjacentPositions(pos.x, pos.y);
-
-        const reachableFromPrev = adjacents.some(adjPos => {
-          const adjHash = adjPos.toHash();
-          return processed.has(adjHash);
-        });
-        if (reachableFromPrev) {
+    const queue = [...island.confirmedCells.cells];
+    for (let i = 0; i < queue.length; i++) {
+      const pos = Position.fromHash(queue[i]);
+      for (const next of this.getAdjacentPositions(pos.x, pos.y)) {
+        const hash = next.toHash();
+        if (candidates.delete(hash)) {
           reachable.add(hash);
-          processed.add(hash);
+          queue.push(hash);
         }
       }
     }
-
     return reachable;
   }
 
@@ -915,11 +931,11 @@ class Field {
         if ((adjCell.type === 'owner' || adjCell.type === 'confirmed') && adjCell.ownerIsland) {
           if (!foundIsland){
             foundIsland = adjCell.ownerIsland;
-          } else {
+          } else if (foundIsland !== adjCell.ownerIsland) {
             throw new ContradictionError(`確定マス矛盾: ${formatPosition(x, y)}の隣接に複数のオーナー部屋があります`);
           }
         } else if (adjCell.type === 'preowner' && adjCell.ownerIsland) {
-          preowners.push(adjCell.ownerIsland);
+          if (!preowners.includes(adjCell.ownerIsland)) preowners.push(adjCell.ownerIsland);
         }
       }
 
@@ -936,7 +952,7 @@ class Field {
 
         for(const di of preowners.slice(1)) {
           // 離れ小島をマージする
-          this.mergeTwoDetachedIslands(preowners[0], di);
+          this.mergeTwoDetachedIslands(cell.ownerIsland!, di);
         }
         return true;
       } else {
@@ -1173,6 +1189,14 @@ class Field {
       detachedIslandMap.set(originalDetached, clonedDetached);
     }
     
+    for (const [original, copy] of islandMap) {
+      copy.detachedConfirmedCells = original.detachedConfirmedCells.map(di => detachedIslandMap.get(di)!);
+    }
+    for (const [original, copy] of detachedIslandMap) {
+      copy.detachedConfirmedCells = original.detachedConfirmedCells.map(owner => islandMap.get(owner)!);
+      copy.confirmedCells.search = (x, y) => cloned.getReachableOwnersPreowner(x, y);
+    }
+
     // セルの参照を更新
     for (let y = 0; y < this.height; y++) {
       for (let x = 0; x < this.width; x++) {
