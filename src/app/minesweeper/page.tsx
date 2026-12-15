@@ -1,34 +1,19 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
-import { lineClueCountRange, lineClueLabels, type LineClue, type LineMode } from "./line-clues";
-import { choosePuzzle, clueLimits, difficultyLabels, getPuzzleLayouts, type Difficulty } from "./puzzles";
-import { boardSizes, decodePuzzle, inferCells, inferFromClue, inferUniqueLine, revealSafeCells, type BoardSize, type Deductions, type Puzzle, type VisibleCell } from "./solver";
+import { useEffect, useState } from "react";
+import { lineClueCountRange, lineClueLabels, lineModes, type LineClue } from "./line-clues";
+import { choosePuzzle, clueLimits, difficulties, difficultyLabels, getPuzzleLayouts, type Difficulty } from "./puzzles";
+import { loadGame, saveGame, type Game, type GameSettings, type Mode, type Move } from "./saved-game";
+import { boardSizes, decodePuzzle, inferCells, inferFromClue, inferUniqueLine, revealSafeCells, type Deductions, type VisibleCell } from "./solver";
 
-type Mode = "open" | "flag";
-type Move = { cell: number; mode: Mode };
-type Game = {
-  difficulty: Difficulty;
-  layout: string;
-  puzzle: Puzzle;
-  lineClues: readonly LineClue[];
-  visible: readonly VisibleCell[];
-  misses: number;
-  mistake: Move | null;
-  hints: number;
-  hint: Move | null;
-};
-
-const difficulties = ["easy", "normal", "hard"] as const;
-const lineModes = ["none", "count", "blocks", "longest"] as const;
 const modes = [
   { value: "open", label: "開く" },
   { value: "flag", label: "旗を立てる" },
 ] as const;
 
-function startGame(difficulty: Difficulty, layout: string, puzzle: Puzzle, lineClues: readonly LineClue[] = []): Game {
-  return { difficulty, layout, puzzle, lineClues, visible: puzzle.initial, misses: 0, mistake: null, hints: 0, hint: null };
+function startGame(difficulty: Difficulty, board: ReturnType<typeof choosePuzzle>): Game {
+  return { ...board, difficulty, visible: board.puzzle.initial, misses: 0, mistake: null, hints: 0, hint: null };
 }
 
 function isCleared({ puzzle, visible }: Game): boolean {
@@ -55,24 +40,44 @@ function applyDeductions(game: Game, { safe, mines }: Deductions): Game {
 }
 
 export default function MinesweeperPage() {
-  const [size, setSize] = useState<BoardSize>(4);
-  const [difficulty, setDifficulty] = useState<Difficulty>("easy");
+  const [settings, setSettings] = useState<GameSettings>({ size: 4, difficulty: "easy", mysteryCells: false, lineMode: "none" });
+  const { size, difficulty, mysteryCells, lineMode } = settings;
   const [showOptions, setShowOptions] = useState(false);
-  const [mysteryCells, setMysteryCells] = useState(false);
-  const [lineMode, setLineMode] = useState<LineMode>("none");
   const [game, setGame] = useState(() => {
     const layout = getPuzzleLayouts(4, "easy")[0];
-    return startGame("easy", layout, decodePuzzle(4, layout));
+    return startGame("easy", { layout, puzzle: decodePuzzle(4, layout), lineClues: [], orientation: { rotations: 0, flip: false } });
   });
   const [mode, setMode] = useState<Mode>("open");
   const [showHelp, setShowHelp] = useState(false);
+  const [storage, setStorage] = useState<"loading" | "ready" | "invalid" | "unavailable">("loading");
+
+  useEffect(() => {
+    const saved = loadGame();
+    if (saved.status === "saved") {
+      setSettings(saved.session.settings);
+      setGame(saved.session.game);
+      setMode(saved.session.mode);
+    }
+    setStorage(saved.status === "saved" || saved.status === "empty" ? "ready" : saved.status);
+  }, []);
+
+  useEffect(() => {
+    if (storage !== "loading" && storage !== "unavailable" && !saveGame({ settings, game, mode })) {
+      setStorage("unavailable");
+    }
+  }, [storage, settings, game, mode]);
+
   const cleared = isCleared(game);
   const activeLineMode = game.lineClues[0]?.mode;
   const lineRange = lineClueCountRange(size);
 
+  function updateSettings(next: Partial<GameSettings>) {
+    setSettings((current) => ({ ...current, ...next }));
+  }
+
   function newGame() {
-    const { layout, puzzle, lineClues } = choosePuzzle(size, difficulty, game.layout, { mysteryCells, lineMode });
-    setGame(startGame(difficulty, layout, puzzle, lineClues));
+    const board = choosePuzzle(size, difficulty, game.layout, { mysteryCells, lineMode });
+    setGame(startGame(difficulty, board));
     setMode("open");
   }
 
@@ -115,8 +120,6 @@ export default function MinesweeperPage() {
     });
   }
 
-  const hintAction = game.hint?.mode === "flag" ? "旗を立てる" : "開く";
-
   return (
     <main className="max-w-xl mx-auto p-4 sm:p-6">
       <div className="mb-4">
@@ -125,6 +128,12 @@ export default function MinesweeperPage() {
         </Link>
       </div>
       <h1 className="text-2xl font-bold mb-4">マインスイーパー</h1>
+      {(storage === "invalid" || storage === "unavailable") && (
+        <p role="alert" className="mb-4 text-sm text-red-700 dark:text-red-400">
+          {storage === "invalid" ? "保存していた状態を復元できなかったため、初期盤面を表示しました。"
+            : "Cookieを利用できないため、盤面や設定を保存できません。"}
+        </p>
+      )}
       <button
         type="button"
         className={`mb-4 h-10 px-4 rounded text-sm ${
@@ -141,7 +150,7 @@ export default function MinesweeperPage() {
           <li>安全と確定したマスだけを開けます。地雷と確定したマスには旗を立てられます（右クリックでも可）。</li>
           <li>開いた数字をダブルクリック（キーボードでは Enter）すると、その数字と周囲の旗だけで確定するマスをまとめて開くか、旗を立てます。</li>
           <li>行・列の数字をダブルクリックすると、その数字と同じ行・列の開封済みマスや旗だけで配置が一通りに決まる場合に、開封と旗立てをまとめて行います。</li>
-          <li>「ヒント」は1回目で次の一手を表示し、もう一度押すとそのマスを開くか、旗を立てます。表示と実行はそれぞれ1回と数えます。</li>
+          <li>「ヒント」は1回目で次の一手のマスだけを示します。もう一度押すとそのマスを開くか、旗を立てます。表示と実行はそれぞれ1回と数えます。</li>
           <li>確定していないマスや操作が合わないマスを選ぶと、盤面はそのままでミスが1回増えます。</li>
           <li>簡単は数字2マス以下、普通は3マス以下で次の一手が見つかります。普通には3マス、難しいには4マス以上が必要な局面があります。</li>
           <li>難易度とヒントでは、表示された行・列の数字もそれぞれ手がかり1つとして数えます。盤面全体の地雷の総数は使いません。</li>
@@ -154,7 +163,7 @@ export default function MinesweeperPage() {
           <select
             value={size}
             className="h-10 rounded border border-slate-400 px-2 bg-white text-slate-900"
-            onChange={(event) => setSize(boardSizes[event.currentTarget.selectedIndex])}
+            onChange={(event) => updateSettings({ size: boardSizes[event.currentTarget.selectedIndex] })}
           >
             {boardSizes.map((option) => <option key={option} value={option}>{option}×{option}</option>)}
           </select>
@@ -164,7 +173,7 @@ export default function MinesweeperPage() {
           <select
             value={difficulty}
             className="h-10 rounded border border-slate-400 px-2 bg-white text-slate-900"
-            onChange={(event) => setDifficulty(difficulties[event.currentTarget.selectedIndex])}
+            onChange={(event) => updateSettings({ difficulty: difficulties[event.currentTarget.selectedIndex] })}
           >
             {difficulties.map((option) => <option key={option} value={option}>{difficultyLabels[option]}</option>)}
           </select>
@@ -193,7 +202,7 @@ export default function MinesweeperPage() {
             type="checkbox"
             checked={mysteryCells}
             aria-describedby="minesweeper-mystery-help"
-            onChange={(event) => setMysteryCells(event.currentTarget.checked)}
+            onChange={(event) => updateSettings({ mysteryCells: event.currentTarget.checked })}
           />
           ？マス
         </label>
@@ -207,7 +216,7 @@ export default function MinesweeperPage() {
             value={lineMode}
             className="h-10 rounded border border-slate-400 px-2 bg-white text-slate-900"
             aria-describedby="minesweeper-line-help"
-            onChange={(event) => setLineMode(lineModes[event.currentTarget.selectedIndex])}
+            onChange={(event) => updateSettings({ lineMode: lineModes[event.currentTarget.selectedIndex] })}
           >
             {lineModes.map((option) => <option key={option} value={option}>{lineClueLabels[option]}</option>)}
           </select>
@@ -289,7 +298,7 @@ export default function MinesweeperPage() {
               type="button"
               disabled={!covered && !canApplyClue}
               style={activeLineMode ? { gridColumn: col + 1, gridRow: row + 1 } : undefined}
-              aria-label={`${row}行${col}列: ${covered ? "未開封" : mine ? "地雷" : mystery ? "？（数字不明）" : visible}${hinted ? `（ヒント：${hintAction}）` : ""}`}
+              aria-label={`${row}行${col}列: ${covered ? "未開封" : mine ? "地雷" : mystery ? "？（数字不明）" : visible}${hinted ? "（ヒント）" : ""}`}
               className={`aspect-square rounded border text-sm sm:text-lg font-bold focus-visible:outline-2 focus-visible:outline-blue-600 ${
                 hinted ? "border-amber-700 bg-amber-200 ring-2 ring-inset ring-amber-600 hover:bg-amber-300"
                   : missed ? "border-red-600 bg-red-100 hover:bg-red-200"
@@ -316,7 +325,7 @@ export default function MinesweeperPage() {
       <p role="status" className={`mt-3 text-sm ${game.mistake ? "text-red-700 dark:text-red-400" : ""}`}>
         {cleared ? `クリア！ ミス: ${game.misses}回、ヒント: ${game.hints}回`
           : game.mistake ? `${game.mistake.mode === "open" ? "安全" : "地雷"}と確定していないマスです。ミス: ${game.misses}回`
-            : game.hint ? `次の一手：ハイライトしたマスを${game.hint.mode === "flag" ? "地雷としてマークします" : "開きます"}。もう一度ヒントを押すと実行します。`
+            : game.hint ? "次の一手のマスをハイライトしました。もう一度ヒントを押すと実行します。"
               : "数字を手がかりに、開くマスや旗を立てるマスを選んでください。"}
       </p>
     </main>

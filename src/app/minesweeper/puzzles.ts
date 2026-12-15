@@ -7,7 +7,9 @@ export const difficultyLabels = {
   hard: "難しい",
 };
 export type Difficulty = keyof typeof difficultyLabels;
+export const difficulties = ["easy", "normal", "hard"] as const;
 export const clueLimits: Record<Difficulty, 2 | 3 | undefined> = { easy: 2, normal: 3, hard: undefined };
+export type Orientation = { rotations: number; flip: boolean };
 
 // * is a mine, o is an open clue, and . is a covered safe cell.
 // ? and x are open and covered mystery clues; in standard games they become o and .
@@ -219,20 +221,19 @@ export function getLineLayouts(size: BoardSize, difficulty: Difficulty, mode: Li
   });
 }
 
-export function choosePuzzle(
-  size: BoardSize,
-  difficulty: Difficulty,
-  previousLayout: string,
-  { mysteryCells = false, lineMode = "none" }: { mysteryCells?: boolean; lineMode?: LineMode } = {},
-) {
-  const previous = standardLayout(previousLayout);
-  const choices = (lineMode === "none"
+function puzzleChoices(size: BoardSize, difficulty: Difficulty, mysteryCells: boolean, lineMode: LineMode) {
+  return lineMode === "none"
     ? getPuzzleLayouts(size, difficulty, mysteryCells).map((layout) => ({ layout, rows: [], columns: [] }))
-    : getLineLayouts(size, difficulty, lineMode, mysteryCells)
-  ).filter(({ layout }) => standardLayout(layout) !== previous);
-  const { layout, rows, columns } = choices[Math.floor(Math.random() * choices.length)];
-  const rotations = Math.floor(Math.random() * 4);
-  const flip = Math.random() < 0.5;
+    : getLineLayouts(size, difficulty, lineMode, mysteryCells);
+}
+
+function orientPuzzle(
+  size: BoardSize,
+  { layout, rows, columns }: { layout: string; rows: readonly number[]; columns: readonly number[] },
+  lineMode: LineMode,
+  orientation: Orientation,
+) {
+  const { rotations, flip } = orientation;
   const sources = [...layout].map((_, index) => {
     let row = Math.floor(index / size);
     let col = index % size;
@@ -244,7 +245,7 @@ export function choosePuzzle(
   });
   const oriented = sources.map((index) => layout[index]).join("");
   const puzzle = decodePuzzle(size, oriented);
-  if (lineMode === "none") return { layout, puzzle, lineClues: [] };
+  if (lineMode === "none") return { layout, puzzle, lineClues: [], orientation };
 
   const clueMode = lineMode;
   function orientLine(first: number, second: number): LineClue {
@@ -259,5 +260,23 @@ export function choosePuzzle(
     ...rows.map((row) => orientLine(row * size, row * size + 1)),
     ...columns.map((column) => orientLine(column, column + size)),
   ];
-  return { layout, puzzle, lineClues };
+  return { layout, puzzle, lineClues, orientation };
+}
+
+export function choosePuzzle(
+  size: BoardSize,
+  difficulty: Difficulty,
+  previousLayout: string,
+  { mysteryCells = false, lineMode = "none" }: { mysteryCells?: boolean; lineMode?: LineMode } = {},
+) {
+  const previous = standardLayout(previousLayout);
+  const choices = puzzleChoices(size, difficulty, mysteryCells, lineMode)
+    .filter(({ layout }) => standardLayout(layout) !== previous);
+  const choice = choices[Math.floor(Math.random() * choices.length)];
+  return orientPuzzle(size, choice, lineMode, { rotations: Math.floor(Math.random() * 4), flip: Math.random() < 0.5 });
+}
+
+export function restorePuzzle(size: BoardSize, difficulty: Difficulty, layout: string, lineMode: LineMode, orientation: Orientation) {
+  const choice = puzzleChoices(size, difficulty, hasMysteryCells(layout), lineMode).find((candidate) => candidate.layout === layout);
+  return choice ? orientPuzzle(size, choice, lineMode, orientation) : null;
 }

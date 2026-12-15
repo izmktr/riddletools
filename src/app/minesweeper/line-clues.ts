@@ -8,6 +8,7 @@ export const lineClueLabels = {
 };
 
 export type LineMode = keyof typeof lineClueLabels;
+export const lineModes = ["none", "count", "blocks", "longest"] as const;
 export type LineClue = {
   axis: "row" | "column";
   index: number;

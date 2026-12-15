@@ -1,0 +1,155 @@
+import { lineModes, type LineMode } from "./line-clues";
+import { clueLimits, difficulties, restorePuzzle, type choosePuzzle, type Difficulty } from "./puzzles";
+import { boardSizes, inferCells, type BoardSize, type VisibleCell } from "./solver";
+
+export type Mode = "open" | "flag";
+export type Move = { cell: number; mode: Mode };
+export type GameSettings = {
+  size: BoardSize;
+  difficulty: Difficulty;
+  mysteryCells: boolean;
+  lineMode: LineMode;
+};
+export type Game = ReturnType<typeof choosePuzzle> & {
+  difficulty: Difficulty;
+  visible: readonly VisibleCell[];
+  misses: number;
+  mistake: Move | null;
+  hints: number;
+  hint: Move | null;
+};
+
+type Session = { settings: GameSettings; game: Game; mode: Mode };
+type LoadResult = { status: "saved"; session: Session } | { status: "empty" | "invalid" | "unavailable" };
+
+export const gameCookieName = "riddletools_minesweeper";
+const cookiePath = `${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/minesweeper`;
+const version = 1;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isOneOf<T>(value: unknown, choices: readonly T[]): value is T {
+  return choices.some((choice) => value === choice);
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isMode(value: unknown): value is Mode {
+  return value === "open" || value === "flag";
+}
+
+function readMove(value: unknown, visible: readonly VisibleCell[]): Move | null | undefined {
+  if (value === null) return null;
+  if (!isRecord(value) || !isCount(value.cell) || visible[value.cell] !== null || !isMode(value.mode)) return;
+  return { cell: value.cell, mode: value.mode };
+}
+
+function decodeSession(value: unknown): Session | null {
+  if (!isRecord(value) || value.version !== version || !isMode(value.mode)) return null;
+  const { settings, game } = value;
+  if (!isRecord(settings) || !isOneOf(settings.size, boardSizes) || !isOneOf(settings.difficulty, difficulties)
+    || !isOneOf(settings.lineMode, lineModes) || typeof settings.mysteryCells !== "boolean") return null;
+  if (!isRecord(game) || !isOneOf(game.size, boardSizes) || !isOneOf(game.difficulty, difficulties)
+    || !isOneOf(game.lineMode, lineModes) || typeof game.layout !== "string"
+    || !isCount(game.rotations) || game.rotations > 3 || typeof game.flip !== "boolean"
+    || !isCount(game.hints) || !isCount(game.misses) || typeof game.progress !== "string"
+    || game.progress.length !== game.size ** 2 || /[^.*o]/.test(game.progress)) return null;
+
+  const board = restorePuzzle(game.size, game.difficulty, game.layout, game.lineMode, {
+    rotations: game.rotations,
+    flip: game.flip,
+  });
+  if (!board) return null;
+
+  const visible: VisibleCell[] = [];
+  for (const [index, mark] of [...game.progress].entries()) {
+    const cell = board.puzzle.solution[index];
+    if (mark === "*") {
+      if (cell !== "mine") return null;
+      visible.push(cell);
+    } else if (mark === "o") {
+      if (cell === "mine") return null;
+      visible.push(cell);
+    } else {
+      if (board.puzzle.initial[index] !== null) return null;
+      visible.push(null);
+    }
+  }
+  const hint = readMove(game.hint, visible);
+  const mistake = readMove(game.mistake, visible);
+  if (hint === undefined || mistake === undefined) return null;
+  if (hint) {
+    const { safe, mines } = inferCells(board.puzzle.size, visible, clueLimits[game.difficulty], board.lineClues);
+    if (!(hint.mode === "open" ? safe : mines).has(hint.cell)) return null;
+  }
+
+  return {
+    settings: { size: settings.size, difficulty: settings.difficulty, mysteryCells: settings.mysteryCells, lineMode: settings.lineMode },
+    game: { ...board, difficulty: game.difficulty, visible, misses: game.misses, hints: game.hints, hint, mistake },
+    mode: value.mode,
+  };
+}
+
+function readCookie(): string | undefined {
+  const prefix = `${gameCookieName}=`;
+  return document.cookie.split(";").map((part) => part.trimStart())
+    .find((part) => part.startsWith(prefix))?.slice(prefix.length);
+}
+
+function accessDenied(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "SecurityError";
+}
+
+export function loadGame(): LoadResult {
+  let raw: string | undefined;
+  try {
+    raw = readCookie();
+  } catch (error) {
+    if (accessDenied(error)) return { status: "unavailable" };
+    throw error;
+  }
+  if (raw === undefined) return { status: "empty" };
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(decodeURIComponent(raw));
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof URIError) return { status: "invalid" };
+    throw error;
+  }
+  const session = decodeSession(payload);
+  return session ? { status: "saved", session } : { status: "invalid" };
+}
+
+export function saveGame({ settings, game, mode }: Session): boolean {
+  const payload = {
+    version,
+    settings,
+    mode,
+    game: {
+      size: game.puzzle.size,
+      layout: game.layout,
+      difficulty: game.difficulty,
+      lineMode: game.lineClues[0]?.mode ?? "none",
+      ...game.orientation,
+      progress: game.visible.map((cell) => cell === null ? "." : cell === "mine" ? "*" : "o").join(""),
+      misses: game.misses,
+      mistake: game.mistake,
+      hints: game.hints,
+      hint: game.hint,
+    },
+  };
+  const value = encodeURIComponent(JSON.stringify(payload));
+  const secure = window.location.protocol === "https:" ? "; Secure" : "";
+  try {
+    document.cookie = `${gameCookieName}=${value}; Path=${cookiePath}; Max-Age=31536000; SameSite=Lax${secure}`;
+    return readCookie() === value;
+  } catch (error) {
+    if (accessDenied(error)) return false;
+    throw error;
+  }
+}
