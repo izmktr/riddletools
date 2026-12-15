@@ -249,14 +249,8 @@ function puzzleChoices(size: BoardSize, difficulty: Difficulty, mysteryCells: bo
     : getLineLayouts(size, difficulty, lineMode, mysteryCells);
 }
 
-function orientPuzzle(
-  size: BoardSize,
-  { layout, rows, columns }: { layout: string; rows: readonly number[]; columns: readonly number[] },
-  lineMode: LineMode,
-  orientation: Orientation,
-) {
-  const { rotations, flip } = orientation;
-  const sources = [...layout].map((_, index) => {
+export function orientedSources(size: BoardSize, { rotations, flip }: Orientation): number[] {
+  return Array.from({ length: size ** 2 }, (_, index) => {
     let row = Math.floor(index / size);
     let col = index % size;
     for (let turn = 0; turn < rotations; turn++) {
@@ -265,22 +259,34 @@ function orientPuzzle(
     if (flip) col = size - 1 - col;
     return row * size + col;
   });
+}
+
+export function orientedLine(size: BoardSize, sources: readonly number[], { axis, index }: Pick<LineClue, "axis" | "index">) {
+  const start = sources.indexOf(axis === "row" ? index * size : index);
+  const next = sources.indexOf(axis === "row" ? index * size + 1 : index + size);
+  const row = Math.floor(start / size);
+  return row === Math.floor(next / size) ? { axis: "row", index: row } as const : { axis: "column", index: start % size } as const;
+}
+
+function orientPuzzle(
+  size: BoardSize,
+  { layout, rows, columns }: { layout: string; rows: readonly number[]; columns: readonly number[] },
+  lineMode: LineMode,
+  orientation: Orientation,
+) {
+  const sources = orientedSources(size, orientation);
   const oriented = sources.map((index) => layout[index]).join("");
   const puzzle = decodePuzzle(size, oriented);
   if (lineMode === "none") return { layout, puzzle, lineClues: [], orientation };
 
   const clueMode = lineMode;
-  function orientLine(first: number, second: number): LineClue {
-    const start = sources.indexOf(first);
-    const next = sources.indexOf(second);
-    const rowIndex = Math.floor(start / size);
-    return rowIndex === Math.floor(next / size)
-      ? makeLineClue(puzzle, clueMode, "row", rowIndex)
-      : makeLineClue(puzzle, clueMode, "column", start % size);
+  function orientClue(position: Pick<LineClue, "axis" | "index">): LineClue {
+    const { axis, index } = orientedLine(size, sources, position);
+    return makeLineClue(puzzle, clueMode, axis, index);
   }
   const lineClues = [
-    ...rows.map((row) => orientLine(row * size, row * size + 1)),
-    ...columns.map((column) => orientLine(column, column + size)),
+    ...rows.map((index) => orientClue({ axis: "row", index })),
+    ...columns.map((index) => orientClue({ axis: "column", index })),
   ];
   return { layout, puzzle, lineClues, orientation };
 }

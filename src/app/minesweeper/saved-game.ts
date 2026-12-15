@@ -1,6 +1,9 @@
-import { lineModes, type LineMode } from "./line-clues";
+import { lineCells, lineClueCountRange, lineModes, type LineMode } from "./line-clues";
 import { clueLimits, difficulties, restorePuzzle, type choosePuzzle, type Difficulty } from "./puzzles";
 import { boardSizes, inferCells, type BoardSize, type VisibleCell } from "./solver";
+import { colorModes, matchesColorDifficulty, type ColorMode, type ColorPuzzle } from "./color-puzzles";
+import type { ColorGame } from "./color-game";
+import { allColors, colorBit, colorCounts, colorLineValue, colors, inferColors, sameColorCount, type Color, type ColorLine } from "./color-solver";
 
 export type Mode = "open" | "flag";
 export type Move = { cell: number; mode: Mode };
@@ -11,6 +14,8 @@ export type GameSettings = {
   lineMode: LineMode;
   hideCompletedClues: boolean;
   blankMysteryCells: boolean;
+  colorMode: ColorMode;
+  colorless: boolean;
 };
 export type Game = ReturnType<typeof choosePuzzle> & {
   difficulty: Difficulty;
@@ -21,7 +26,7 @@ export type Game = ReturnType<typeof choosePuzzle> & {
   hint: Move | null;
 };
 
-type Session = { settings: GameSettings; game: Game; mode: Mode };
+type Session = { settings: GameSettings; game: Game; mode: Mode; colorGame: ColorGame | null };
 type LoadResult = { status: "saved"; session: Session } | { status: "empty" | "invalid" | "unavailable" };
 
 export const gameCookieName = "riddletools_minesweeper";
@@ -50,14 +55,71 @@ function readMove(value: unknown, visible: readonly VisibleCell[]): Move | null 
   return { cell: value.cell, mode: value.mode };
 }
 
+function readColorGame(value: unknown): ColorGame | null | undefined {
+  if (value === undefined || value === null) return null;
+  if (!isRecord(value) || !isOneOf(value.difficulty, difficulties) || !isOneOf(value.selected, colors)
+    || !isCount(value.misses) || !isCount(value.hints) || !isRecord(value.puzzle)) return;
+  const { size, count, solution, initial, numbers, lines } = value.puzzle;
+  if (!isOneOf(size, boardSizes) || !isOneOf(count, colorCounts) || value.selected >= count) return;
+  const length = size ** 2;
+  if (typeof solution !== "string" || solution.length !== length || typeof initial !== "string" || initial.length !== length
+    || typeof numbers !== "string" || numbers.length !== length || typeof value.domains !== "string" || value.domains.length !== length
+    || !Array.isArray(lines)) return;
+  const solved = [...solution].map(Number).filter((color): color is Color => isOneOf(color, colors) && color < count);
+  if (solved.length !== length || /[^0-3]/.test(solution)) return;
+  const starts = [...initial].map((mask) => Number.parseInt(mask, 16));
+  const domains = [...value.domains].map((mask) => Number.parseInt(mask, 16));
+  const marks = [...numbers].map((mark) => /^\d$/.test(mark) ? Number(mark) : null);
+  const hidden = [...numbers].map((mark) => mark === "?");
+  if (/[^0-8.?]/.test(numbers) || solved.some((color, cell) => {
+    const bit = colorBit(color);
+    return (starts[cell] !== bit && starts[cell] !== allColors(count))
+      || (domains[cell] & bit) === 0 || (domains[cell] & starts[cell]) !== domains[cell]
+      || (marks[cell] !== null && marks[cell] !== sameColorCount(size, solved, cell));
+  })) return;
+  const clues: ColorLine[] = [];
+  for (const entry of lines) {
+    if (!isRecord(entry) || (entry.axis !== "row" && entry.axis !== "column") || !isCount(entry.index) || entry.index >= size
+      || !isCount(entry.value) || entry.value > size) return;
+    const { axis, index, mode } = entry;
+    const clue = mode === "count" && isOneOf(entry.color, colors) && entry.color < count
+      ? { axis, index, mode, color: entry.color, value: entry.value } as const
+      : mode === "blocks" || mode === "longest" ? { axis, index, mode, value: entry.value } as const : null;
+    if (!clue || clue.mode !== (clues[0]?.mode ?? clue.mode) || clues.some((other) => other.axis === axis && other.index === index)
+      || colorLineValue(clue, lineCells(size, clue).map((cell) => solved[cell])) !== clue.value) return;
+    clues.push(clue);
+  }
+  const { min, max } = lineClueCountRange(size);
+  if (clues.length && (["row", "column"].some((axis) => {
+    const amount = clues.filter((clue) => clue.axis === axis).length;
+    return amount < min || amount > max;
+  }))) return;
+  const puzzle: ColorPuzzle = { size, count, solution: solved, initial: starts, numbers: marks, mystery: hidden, lines: clues };
+  if (!matchesColorDifficulty(puzzle, value.difficulty)) return;
+  const mistake = value.mistake;
+  if (mistake !== null && (!isCount(mistake) || mistake >= length)) return;
+  const game: ColorGame = { puzzle, difficulty: value.difficulty, selected: value.selected, domains, misses: value.misses, hints: value.hints, mistake, hint: null };
+  if (value.hint !== null) {
+    if (!isRecord(value.hint) || !isCount(value.hint.cell) || value.hint.cell >= length || !isCount(value.hint.mask)) return;
+    const { cell, mask } = value.hint;
+    if (mask === domains[cell] || (mask & domains[cell]) !== mask) return;
+    const proved = inferColors(size, domains, marks, clues, clueLimits[value.difficulty])[cell];
+    if ((proved & mask) !== proved) return;
+    game.hint = { cell, mask };
+  }
+  return game;
+}
+
 function decodeSession(value: unknown): Session | null {
   if (!isRecord(value) || value.version !== version || !isMode(value.mode)) return null;
   const { settings, game } = value;
   if (!isRecord(settings) || !isOneOf(settings.size, boardSizes) || !isOneOf(settings.difficulty, difficulties)
     || !isOneOf(settings.lineMode, lineModes) || typeof settings.mysteryCells !== "boolean") return null;
-  const { hideCompletedClues, blankMysteryCells } = settings;
+  const { hideCompletedClues, blankMysteryCells, colorMode, colorless } = settings;
   if ((hideCompletedClues !== undefined && typeof hideCompletedClues !== "boolean")
-    || (blankMysteryCells !== undefined && typeof blankMysteryCells !== "boolean")) return null;
+    || (blankMysteryCells !== undefined && typeof blankMysteryCells !== "boolean")
+    || (colorMode !== undefined && !isOneOf(colorMode, colorModes))
+    || (colorless !== undefined && typeof colorless !== "boolean")) return null;
   if (!isRecord(game) || !isOneOf(game.size, boardSizes) || !isOneOf(game.difficulty, difficulties)
     || !isOneOf(game.lineMode, lineModes) || typeof game.layout !== "string"
     || !isCount(game.rotations) || game.rotations > 3 || typeof game.flip !== "boolean"
@@ -92,6 +154,8 @@ function decodeSession(value: unknown): Session | null {
     if (!(hint.mode === "open" ? safe : mines).has(hint.cell)) return null;
   }
 
+  const colorGame = readColorGame(value.colorGame);
+  if (colorGame === undefined) return null;
   return {
     settings: {
       size: settings.size,
@@ -100,9 +164,12 @@ function decodeSession(value: unknown): Session | null {
       lineMode: settings.lineMode,
       hideCompletedClues: hideCompletedClues ?? false,
       blankMysteryCells: blankMysteryCells ?? false,
+      colorMode: colorMode ?? "mine",
+      colorless: colorless ?? false,
     },
     game: { ...board, difficulty: game.difficulty, visible, misses: game.misses, hints: game.hints, hint, mistake },
     mode: value.mode,
+    colorGame,
   };
 }
 
@@ -137,11 +204,23 @@ export function loadGame(): LoadResult {
   return session ? { status: "saved", session } : { status: "invalid" };
 }
 
-export function saveGame({ settings, game, mode }: Session): boolean {
+export function saveGame({ settings, game, mode, colorGame }: Session): boolean {
   const payload = {
     version,
     settings,
     mode,
+    colorGame: colorGame && {
+      ...colorGame,
+      domains: colorGame.domains.map((mask) => mask.toString(16)).join(""),
+      puzzle: {
+        size: colorGame.puzzle.size,
+        count: colorGame.puzzle.count,
+        solution: colorGame.puzzle.solution.join(""),
+        initial: colorGame.puzzle.initial.map((mask) => mask.toString(16)).join(""),
+        numbers: colorGame.puzzle.numbers.map((value, cell) => colorGame.puzzle.mystery[cell] ? "?" : value ?? ".").join(""),
+        lines: colorGame.puzzle.lines,
+      },
+    },
     game: {
       size: game.puzzle.size,
       layout: game.layout,

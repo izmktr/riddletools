@@ -2,6 +2,9 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import ColorBoard from "./color-board";
+import { startColorGame, type ColorGame } from "./color-game";
+import { chooseColorPuzzle, colorModeLabels, colorModes } from "./color-puzzles";
 import { lineCells, lineClueCountRange, lineClueLabels, lineModes, type LineClue } from "./line-clues";
 import { choosePuzzle, clueLimits, difficulties, difficultyLabels, getPuzzleLayouts, type Difficulty } from "./puzzles";
 import { loadGame, saveGame, type Game, type GameSettings, type Mode, type Move } from "./saved-game";
@@ -42,8 +45,9 @@ function applyDeductions(game: Game, { safe, mines }: Deductions): Game {
 export default function MinesweeperPage() {
   const [settings, setSettings] = useState<GameSettings>({
     size: 4, difficulty: "easy", mysteryCells: false, lineMode: "none", hideCompletedClues: false, blankMysteryCells: false,
+    colorMode: "mine", colorless: false,
   });
-  const { size, difficulty, mysteryCells, lineMode, hideCompletedClues, blankMysteryCells } = settings;
+  const { size, difficulty, mysteryCells, lineMode, hideCompletedClues, blankMysteryCells, colorMode, colorless } = settings;
   const [showRules, setShowRules] = useState(false);
   const [showOptions, setShowOptions] = useState(false);
   const [game, setGame] = useState(() => {
@@ -51,6 +55,7 @@ export default function MinesweeperPage() {
     return startGame("easy", { layout, puzzle: decodePuzzle(4, layout), lineClues: [], orientation: { rotations: 0, flip: false } });
   });
   const [mode, setMode] = useState<Mode>("open");
+  const [colorGame, setColorGame] = useState<ColorGame | null>(null);
   const [showHelp, setShowHelp] = useState(false);
   const [storage, setStorage] = useState<"loading" | "ready" | "invalid" | "unavailable">("loading");
 
@@ -60,15 +65,16 @@ export default function MinesweeperPage() {
       setSettings(saved.session.settings);
       setGame(saved.session.game);
       setMode(saved.session.mode);
+      setColorGame(saved.session.colorGame);
     }
     setStorage(saved.status === "saved" || saved.status === "empty" ? "ready" : saved.status);
   }, []);
 
   useEffect(() => {
-    if (storage !== "loading" && storage !== "unavailable" && !saveGame({ settings, game, mode })) {
+    if (storage !== "loading" && storage !== "unavailable" && !saveGame({ settings, game, mode, colorGame })) {
       setStorage("unavailable");
     }
-  }, [storage, settings, game, mode]);
+  }, [storage, settings, game, mode, colorGame]);
 
   const cleared = isCleared(game);
   const activeLineMode = game.lineClues[0]?.mode;
@@ -79,9 +85,15 @@ export default function MinesweeperPage() {
   }
 
   function newGame() {
-    const board = choosePuzzle(size, difficulty, game.layout, { mysteryCells, lineMode });
-    setGame(startGame(difficulty, board));
-    setMode("open");
+    if (colorMode === "mine") {
+      const board = choosePuzzle(size, difficulty, game.layout, { mysteryCells, lineMode });
+      setGame(startGame(difficulty, board));
+      setMode("open");
+      setColorGame(null);
+    } else {
+      const puzzle = chooseColorPuzzle(size, colorMode, difficulty, lineMode, colorless, mysteryCells, colorGame?.puzzle);
+      setColorGame(startColorGame(puzzle, difficulty));
+    }
     setShowRules(false);
   }
 
@@ -148,7 +160,16 @@ export default function MinesweeperPage() {
       >
         {showHelp ? "閉じる" : "使い方"}
       </button>
-      {showHelp && (
+      {showHelp && (colorGame ? (
+        <ul className="mb-4 p-4 pl-8 list-disc space-y-2 rounded border border-blue-200 bg-blue-50 text-sm text-slate-800">
+          <li>数字は斜めを含む周囲8マスのうち、そのマスと同じ色になるマスの数です。</li>
+          <li>色付きのマスを押すと操作色を選び、無色のマスを押すと操作色で塗ります。操作色を除外するには右クリック（または Shift を押しながらクリック）します。</li>
+          <li>理詰めで確定していない操作はミスになります。残り候補が1色になると自動で確定し、全マスの色が決まるとクリアです。</li>
+          <li>行列の「数」は表示色の個数、「ブロック」は同色の連続した塊の数（1マスも1つ）、「最大長」は最長の塊の長さです。数字をダブルクリックすると、その行・列だけで色が一通りに決まる場合にまとめて塗ります。</li>
+          <li>簡単は手がかり2つ以下、普通は3つ以下で次の一手が見つかります。普通には3つ、難しいには4つ以上が必要な局面があります。盤面内と行・列の数字はそれぞれ手がかり1つです。</li>
+          <li>「ヒント」は1回目で対象マスを示し、2回目で色を塗るか除外します。表示と実行はそれぞれ1回と数えます。</li>
+        </ul>
+      ) : (
         <ul className="mb-4 p-4 pl-8 list-disc space-y-2 rounded border border-blue-200 bg-blue-50 text-sm text-slate-800">
           <li>数字は斜めを含む周囲8マスの地雷の数です。すべての安全なマスを開くとクリアです。</li>
           <li>安全と確定したマスだけを開けます。地雷と確定したマスには旗を立てられます（右クリックでも可）。</li>
@@ -159,7 +180,7 @@ export default function MinesweeperPage() {
           <li>簡単は数字2マス以下、普通は3マス以下で次の一手が見つかります。普通には3マス、難しいには4マス以上が必要な局面があります。</li>
           <li>難易度とヒントでは、表示された行・列の数字もそれぞれ手がかり1つとして数えます。盤面全体の地雷の総数は使いません。</li>
         </ul>
-      )}
+      ))}
 
       <div className="flex flex-wrap items-end gap-2 mb-2">
         <label className="flex flex-col gap-1 text-sm font-medium">
@@ -193,6 +214,12 @@ export default function MinesweeperPage() {
         >
           追加ルール
         </button>
+        {!showRules && colorMode !== "mine" && (
+          <span className="rounded bg-blue-100 px-2 py-1 text-sm text-blue-900">{colorModeLabels[colorMode]}</span>
+        )}
+        {!showRules && colorMode !== "mine" && colorless && (
+          <span className="rounded bg-slate-100 px-2 py-1 text-sm text-slate-900">無色マス</span>
+        )}
         {!showRules && mysteryCells && (
           <span className="rounded bg-violet-100 px-2 py-1 text-sm text-violet-900">？マス</span>
         )}
@@ -202,6 +229,26 @@ export default function MinesweeperPage() {
       </div>
       <div id="minesweeper-rules" hidden={!showRules} className="mb-2 rounded border border-slate-300 p-3 text-sm">
         <label className="flex items-center gap-2 font-medium">
+          カラーモード
+          <select
+            value={colorMode}
+            className="h-10 rounded border border-slate-400 px-2 bg-white text-slate-900"
+            onChange={(event) => updateSettings({ colorMode: colorModes[event.currentTarget.selectedIndex] })}
+          >
+            {colorModes.map((option) => <option key={option} value={option}>{colorModeLabels[option]}</option>)}
+          </select>
+        </label>
+        {colorMode !== "mine" && (
+          <div className="mt-3">
+            <label className="flex items-center gap-2 font-medium">
+              <input type="checkbox" checked={colorless} aria-describedby="minesweeper-colorless-help"
+                onChange={(event) => updateSettings({ colorless: event.currentTarget.checked })} />
+              無色マスを加える
+            </label>
+            <p id="minesweeper-colorless-help" className="mt-1">数字が見えていても、自分の色がまだ分からないマスを加えます。</p>
+          </div>
+        )}
+        <label className="mt-3 flex items-center gap-2 font-medium">
           <input
             type="checkbox"
             checked={mysteryCells}
@@ -211,8 +258,10 @@ export default function MinesweeperPage() {
           ？マス
         </label>
         <p id="minesweeper-mystery-help" className="mt-1">
-          すべての地雷を特定できる範囲で、数字をなるべく多く「？」にします。
-          初期盤面に「？」がなく、開いてから現れることもあります。「新しい盤面」から適用されます。
+          {colorMode === "mine"
+            ? "すべての地雷を特定できる範囲で、数字をなるべく多く「？」にします。初期盤面に「？」がなく、開いてから現れることもあります。"
+            : "すべての色を特定できる範囲で、数字をなるべく多く「？」にします。"}
+          「新しい盤面」から適用されます。
         </p>
         <label className="mt-3 flex items-center gap-2 font-medium">
           行列
@@ -226,7 +275,8 @@ export default function MinesweeperPage() {
           </select>
         </label>
         <p id="minesweeper-line-help" className="mt-1">
-          行・列それぞれ{lineRange.min}〜{lineRange.max}本に、地雷の数（数）、連続する地雷の塊の数（ブロック）、または最も長い塊の長さ（最大長）を表示します。
+          行・列それぞれ{lineRange.min}〜{lineRange.max}本に、
+          {colorMode === "mine" ? "地雷の数、連続する地雷の塊の数" : "指定された色の数、同じ色が連続する塊の数"}、または最も長い塊の長さを表示します。
           「新しい盤面」から適用されます。
         </p>
       </div>
@@ -255,7 +305,9 @@ export default function MinesweeperPage() {
           必要のないヒントを消す
         </label>
         <p id="minesweeper-hide-clues-help" className="mt-1">
-          周囲や同じ行・列が開封済みのマスと旗だけになると、数字や「？」を隠します。今の盤面にすぐ反映されます。
+          {colorGame ? "マス自身と周囲、または同じ行・列の色がすべて確定した数字や「？」を隠します。"
+            : "周囲や同じ行・列が開封済みのマスと旗だけになると、数字や「？」を隠します。"}
+          今の盤面にすぐ反映されます。
         </p>
         <label className="mt-3 flex items-center gap-2 font-medium">
           <input
@@ -267,6 +319,7 @@ export default function MinesweeperPage() {
         </label>
       </div>
 
+      {colorGame ? <ColorBoard game={colorGame} setGame={setColorGame} hideCompletedClues={hideCompletedClues} blankMysteryCells={blankMysteryCells} /> : <>
       <div role="group" aria-label="操作モード" className="flex flex-wrap gap-2 mb-3">
         {modes.map(({ value, label }) => (
           <button
@@ -370,6 +423,7 @@ export default function MinesweeperPage() {
             : game.hint ? "次の一手のマスをハイライトしました。もう一度ヒントを押すと実行します。"
               : "数字を手がかりに、開くマスや旗を立てるマスを選んでください。"}
       </p>
+      </>}
     </main>
   );
 }
