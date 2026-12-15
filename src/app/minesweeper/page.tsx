@@ -2,10 +2,10 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { lineClueCountRange, lineClueLabels, lineModes, type LineClue } from "./line-clues";
+import { lineCells, lineClueCountRange, lineClueLabels, lineModes, type LineClue } from "./line-clues";
 import { choosePuzzle, clueLimits, difficulties, difficultyLabels, getPuzzleLayouts, type Difficulty } from "./puzzles";
 import { loadGame, saveGame, type Game, type GameSettings, type Mode, type Move } from "./saved-game";
-import { boardSizes, decodePuzzle, inferCells, inferFromClue, inferUniqueLine, revealSafeCells, type Deductions, type VisibleCell } from "./solver";
+import { boardSizes, decodePuzzle, inferCells, inferFromClue, inferUniqueLine, neighbors, revealSafeCells, type Deductions, type VisibleCell } from "./solver";
 
 const modes = [
   { value: "open", label: "開く" },
@@ -40,8 +40,11 @@ function applyDeductions(game: Game, { safe, mines }: Deductions): Game {
 }
 
 export default function MinesweeperPage() {
-  const [settings, setSettings] = useState<GameSettings>({ size: 4, difficulty: "easy", mysteryCells: false, lineMode: "none" });
-  const { size, difficulty, mysteryCells, lineMode } = settings;
+  const [settings, setSettings] = useState<GameSettings>({
+    size: 4, difficulty: "easy", mysteryCells: false, lineMode: "none", hideCompletedClues: false, blankMysteryCells: false,
+  });
+  const { size, difficulty, mysteryCells, lineMode, hideCompletedClues, blankMysteryCells } = settings;
+  const [showRules, setShowRules] = useState(false);
   const [showOptions, setShowOptions] = useState(false);
   const [game, setGame] = useState(() => {
     const layout = getPuzzleLayouts(4, "easy")[0];
@@ -79,6 +82,7 @@ export default function MinesweeperPage() {
     const board = choosePuzzle(size, difficulty, game.layout, { mysteryCells, lineMode });
     setGame(startGame(difficulty, board));
     setMode("open");
+    setShowRules(false);
   }
 
   function play(cell: number, action: Mode) {
@@ -183,20 +187,20 @@ export default function MinesweeperPage() {
         <button
           type="button"
           className="h-10 px-4 rounded bg-slate-100 text-slate-800 text-sm hover:bg-slate-200"
-          aria-expanded={showOptions}
-          aria-controls="minesweeper-options"
-          onClick={() => setShowOptions((open) => !open)}
+          aria-expanded={showRules}
+          aria-controls="minesweeper-rules"
+          onClick={() => setShowRules((open) => !open)}
         >
-          追加オプション
+          追加ルール
         </button>
-        {!showOptions && mysteryCells && (
+        {!showRules && mysteryCells && (
           <span className="rounded bg-violet-100 px-2 py-1 text-sm text-violet-900">？マス</span>
         )}
-        {!showOptions && lineMode !== "none" && (
+        {!showRules && lineMode !== "none" && (
           <span className="rounded bg-teal-100 px-2 py-1 text-sm text-teal-900">行列: {lineClueLabels[lineMode]}</span>
         )}
       </div>
-      <div id="minesweeper-options" hidden={!showOptions} className="mb-2 rounded border border-slate-300 p-3 text-sm">
+      <div id="minesweeper-rules" hidden={!showRules} className="mb-2 rounded border border-slate-300 p-3 text-sm">
         <label className="flex items-center gap-2 font-medium">
           <input
             type="checkbox"
@@ -226,9 +230,42 @@ export default function MinesweeperPage() {
           「新しい盤面」から適用されます。
         </p>
       </div>
-      <button type="button" className="mb-4 h-10 px-4 rounded bg-blue-600 text-white text-sm hover:bg-blue-700" onClick={newGame}>
-        新しい盤面
-      </button>
+      <div className="mb-4 flex flex-wrap gap-2">
+        <button type="button" className="h-10 px-4 rounded bg-blue-600 text-white text-sm hover:bg-blue-700" onClick={newGame}>
+          新しい盤面
+        </button>
+        <button
+          type="button"
+          className="h-10 px-4 rounded bg-slate-100 text-slate-800 text-sm hover:bg-slate-200"
+          aria-expanded={showOptions}
+          aria-controls="minesweeper-options"
+          onClick={() => setShowOptions((open) => !open)}
+        >
+          オプション
+        </button>
+      </div>
+      <div id="minesweeper-options" hidden={!showOptions} className="mb-4 rounded border border-slate-300 p-3 text-sm">
+        <label className="flex items-center gap-2 font-medium">
+          <input
+            type="checkbox"
+            checked={hideCompletedClues}
+            aria-describedby="minesweeper-hide-clues-help"
+            onChange={(event) => updateSettings({ hideCompletedClues: event.currentTarget.checked })}
+          />
+          必要のないヒントを消す
+        </label>
+        <p id="minesweeper-hide-clues-help" className="mt-1">
+          周囲や同じ行・列が開封済みのマスと旗だけになると、数字や「？」を隠します。今の盤面にすぐ反映されます。
+        </p>
+        <label className="mt-3 flex items-center gap-2 font-medium">
+          <input
+            type="checkbox"
+            checked={blankMysteryCells}
+            onChange={(event) => updateSettings({ blankMysteryCells: event.currentTarget.checked })}
+          />
+          ？を空欄にする
+        </label>
+      </div>
 
       <div role="group" aria-label="操作モード" className="flex flex-wrap gap-2 mb-3">
         {modes.map(({ value, label }) => (
@@ -268,18 +305,20 @@ export default function MinesweeperPage() {
       >
         {game.lineClues.map((clue) => {
           const row = clue.axis === "row";
+          const hideValue = hideCompletedClues && (cleared
+            || lineCells(game.puzzle.size, clue).every((cell) => game.visible[cell] !== null));
           return (
             <button
               key={`${clue.axis}-${clue.index}`}
               type="button"
-              disabled={cleared}
-              aria-label={`${clue.index + 1}${row ? "行" : "列"}の${lineClueLabels[clue.mode]}: ${clue.value}`}
+              disabled={cleared || hideValue}
+              aria-label={`${clue.index + 1}${row ? "行" : "列"}の${lineClueLabels[clue.mode]}: ${hideValue ? "確定済み" : clue.value}`}
               className="min-h-7 rounded bg-teal-100 text-sm font-bold text-teal-900 hover:bg-teal-200 focus-visible:outline-2 focus-visible:outline-teal-700"
               style={{ gridColumn: row ? 1 : clue.index + 2, gridRow: row ? clue.index + 2 : 1 }}
               onClick={(event) => { if (event.detail === 0) applyLineClue(clue); }}
               onDoubleClick={() => applyLineClue(clue)}
             >
-              {clue.value}
+              {hideValue ? null : clue.value}
             </button>
           );
         })}
@@ -287,25 +326,28 @@ export default function MinesweeperPage() {
           const mine = visible === "mine" || (cleared && visible === null);
           const covered = visible === null && !cleared;
           const mystery = visible === "?";
-          const canApplyClue = typeof visible === "number" && !cleared;
+          const numbered = typeof visible === "number";
+          const hideValue = (blankMysteryCells && mystery) || (hideCompletedClues && (numbered || mystery)
+            && (cleared || neighbors(game.puzzle.size, index).every((cell) => game.visible[cell] !== null)));
+          const canApplyClue = numbered && !cleared && !hideValue;
           const row = Math.floor(index / game.puzzle.size) + 1;
           const col = index % game.puzzle.size + 1;
           const missed = game.mistake?.cell === index;
           const hinted = game.hint?.cell === index;
+          const label = covered ? "未開封" : mine ? "地雷" : hideValue ? "開封済み" : mystery ? "？（数字不明）" : visible;
           return (
             <button
               key={`${index}-${covered}`}
               type="button"
               disabled={!covered && !canApplyClue}
               style={activeLineMode ? { gridColumn: col + 1, gridRow: row + 1 } : undefined}
-              aria-label={`${row}行${col}列: ${covered ? "未開封" : mine ? "地雷" : mystery ? "？（数字不明）" : visible}${hinted ? "（ヒント）" : ""}`}
+              aria-label={`${row}行${col}列: ${label}${hinted ? "（ヒント）" : ""}`}
               className={`aspect-square rounded border text-sm sm:text-lg font-bold focus-visible:outline-2 focus-visible:outline-blue-600 ${
                 hinted ? "border-amber-700 bg-amber-200 ring-2 ring-inset ring-amber-600 hover:bg-amber-300"
                   : missed ? "border-red-600 bg-red-100 hover:bg-red-200"
                   : covered ? "border-slate-400 bg-slate-300 hover:bg-slate-400"
                     : mine ? "border-orange-300 bg-orange-100 text-orange-800"
-                      : mystery ? "border-violet-300 bg-violet-100 text-violet-900"
-                        : `border-slate-300 bg-white text-blue-900 ${canApplyClue ? "hover:bg-blue-50" : ""}`
+                      : `border-slate-300 bg-white text-blue-900 ${canApplyClue ? "hover:bg-blue-50" : ""}`
               }`}
               onClick={(event) => {
                 if (covered) play(index, mode);
@@ -317,7 +359,7 @@ export default function MinesweeperPage() {
                 play(index, "flag");
               }}
             >
-              {mine ? "⚑" : mystery ? "？" : visible}
+              {mine ? "⚑" : hideValue ? null : mystery ? "？" : visible}
             </button>
           );
         })}

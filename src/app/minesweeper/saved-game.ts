@@ -9,6 +9,8 @@ export type GameSettings = {
   difficulty: Difficulty;
   mysteryCells: boolean;
   lineMode: LineMode;
+  hideCompletedClues: boolean;
+  blankMysteryCells: boolean;
 };
 export type Game = ReturnType<typeof choosePuzzle> & {
   difficulty: Difficulty;
@@ -53,6 +55,9 @@ function decodeSession(value: unknown): Session | null {
   const { settings, game } = value;
   if (!isRecord(settings) || !isOneOf(settings.size, boardSizes) || !isOneOf(settings.difficulty, difficulties)
     || !isOneOf(settings.lineMode, lineModes) || typeof settings.mysteryCells !== "boolean") return null;
+  const { hideCompletedClues, blankMysteryCells } = settings;
+  if ((hideCompletedClues !== undefined && typeof hideCompletedClues !== "boolean")
+    || (blankMysteryCells !== undefined && typeof blankMysteryCells !== "boolean")) return null;
   if (!isRecord(game) || !isOneOf(game.size, boardSizes) || !isOneOf(game.difficulty, difficulties)
     || !isOneOf(game.lineMode, lineModes) || typeof game.layout !== "string"
     || !isCount(game.rotations) || game.rotations > 3 || typeof game.flip !== "boolean"
@@ -88,7 +93,14 @@ function decodeSession(value: unknown): Session | null {
   }
 
   return {
-    settings: { size: settings.size, difficulty: settings.difficulty, mysteryCells: settings.mysteryCells, lineMode: settings.lineMode },
+    settings: {
+      size: settings.size,
+      difficulty: settings.difficulty,
+      mysteryCells: settings.mysteryCells,
+      lineMode: settings.lineMode,
+      hideCompletedClues: hideCompletedClues ?? false,
+      blankMysteryCells: blankMysteryCells ?? false,
+    },
     game: { ...board, difficulty: game.difficulty, visible, misses: game.misses, hints: game.hints, hint, mistake },
     mode: value.mode,
   };

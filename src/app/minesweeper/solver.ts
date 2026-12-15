@@ -12,7 +12,7 @@ export type Puzzle = {
 type Clue = { cells: number[] } & ({ mines: number } | { patterns: number[] });
 export type Deductions = { safe: Set<number>; mines: Set<number> };
 
-function neighbors(size: BoardSize, cell: number): number[] {
+export function neighbors(size: BoardSize, cell: number): number[] {
   const row = Math.floor(cell / size);
   const col = cell % size;
   const cells: number[] = [];

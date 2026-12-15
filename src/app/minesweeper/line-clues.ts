@@ -21,7 +21,7 @@ export function lineClueCountRange(size: BoardSize) {
   return { min: half - 1, max: half + 1 + (size % 2) };
 }
 
-function lineCells(size: BoardSize, { axis, index }: Pick<LineClue, "axis" | "index">): number[] {
+export function lineCells(size: BoardSize, { axis, index }: Pick<LineClue, "axis" | "index">): number[] {
   return Array.from({ length: size }, (_, offset) => axis === "row" ? index * size + offset : offset * size + index);
 }
 

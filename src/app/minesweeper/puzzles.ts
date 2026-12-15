@@ -179,6 +179,18 @@ const lineVariants: Record<BoardSize, Record<Difficulty, readonly string[]>> = {
   },
 };
 
+const extraLongestLayouts: Partial<Record<BoardSize, Partial<Record<Difficulty, readonly [layout: string, position: string][]>>>> = {
+  4: { normal: [["x..xoxx*?*ox*xox", "3:02"]] },
+  5: { normal: [
+    ["*x.xxoxxo**xo.*.?*?*xx?*x", "013:0234"],
+    ["x.o*o*..*o.*.*.x**o.x.x.x", "0:1"],
+  ] },
+  6: {
+    normal: [["*xox?xxx*x.*.?..xo.*x.*o?xxx.o***.*x", "0135:012"]],
+    hard: [["oxoxo*.*..x*xo*ox.oxo*xx*ooxoxx*?x*x", "02:145"]],
+  },
+};
+
 function standardLayout(layout: string): string {
   return layout.replaceAll("?", "o").replaceAll("x", ".");
 }
@@ -204,7 +216,12 @@ export function getLineLayouts(size: BoardSize, difficulty: Difficulty, mode: Li
     return lines;
   }
 
-  return puzzleLayouts[size][difficulty].flatMap((layout, index) => {
+  function withPlacement(layout: string, position: string) {
+    const [rows, columns] = position.split(":");
+    return { layout, rows: parseIndices(rows), columns: parseIndices(columns) };
+  }
+
+  const layouts = puzzleLayouts[size][difficulty].flatMap((layout, index) => {
     const [position, count = "", blocks = "", longest = ""] = lineVariants[size][difficulty][index].split("/");
     if (position === "-" || (mysteryCells && !hasMysteryCells(layout))) return [];
     const cells = [...(mysteryCells ? layout : standardLayout(layout))];
@@ -216,9 +233,14 @@ export function getLineLayouts(size: BoardSize, difficulty: Difficulty, mode: Li
         cells[cell] = cells[cell] === "o" ? "?" : "x";
       }
     }
-    const [rows, columns] = position.split(":");
-    return [{ layout: cells.join(""), rows: parseIndices(rows), columns: parseIndices(columns) }];
+    return [withPlacement(cells.join(""), position)];
   });
+  if (mode === "longest") {
+    for (const [layout, position] of extraLongestLayouts[size]?.[difficulty] ?? []) {
+      layouts.push(withPlacement(mysteryCells ? layout : standardLayout(layout), position));
+    }
+  }
+  return layouts;
 }
 
 function puzzleChoices(size: BoardSize, difficulty: Difficulty, mysteryCells: boolean, lineMode: LineMode) {
@@ -270,8 +292,15 @@ export function choosePuzzle(
   { mysteryCells = false, lineMode = "none" }: { mysteryCells?: boolean; lineMode?: LineMode } = {},
 ) {
   const previous = standardLayout(previousLayout);
-  const choices = puzzleChoices(size, difficulty, mysteryCells, lineMode)
-    .filter(({ layout }) => standardLayout(layout) !== previous);
+  const choices = puzzleChoices(size, difficulty, mysteryCells, lineMode).filter(({ layout, rows, columns }) => {
+    if (standardLayout(layout) === previous) return false;
+    if (lineMode !== "longest") return true;
+    // Keep older all-1 layouts available to restorePuzzle, but don't generate them again.
+    const puzzle = decodePuzzle(size, layout);
+    return rows.some((row) => makeLineClue(puzzle, lineMode, "row", row).value !== 1)
+      || columns.some((column) => makeLineClue(puzzle, lineMode, "column", column).value !== 1);
+  });
+  if (choices.length === 0) throw new Error("No eligible Minesweeper puzzle layout");
   const choice = choices[Math.floor(Math.random() * choices.length)];
   return orientPuzzle(size, choice, lineMode, { rotations: Math.floor(Math.random() * 4), flip: Math.random() < 0.5 });
 }

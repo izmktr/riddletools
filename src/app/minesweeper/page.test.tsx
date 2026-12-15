@@ -119,22 +119,19 @@ test("ヒント表示後に手動で盤面を進めると、次のヒントは�
   expect(screen.getByText("ヒント: 2回")).toBeInTheDocument();
 });
 
-test("追加オプションは閉じた状態で選択済みの項目だけを表示し、新しい盤面に適用する", () => {
+test("新しい盤面を作ると追加ルールを閉じ、適用した項目だけを表示する", () => {
   render(<MinesweeperPage />);
-  const options = screen.getByRole("button", { name: "追加オプション" });
+  const rules = screen.getByRole("button", { name: "追加ルール" });
   const newBoard = screen.getByRole("button", { name: "新しい盤面" });
   const board = within(screen.getByRole("group", { name: "マインスイーパーの盤面" }));
   const mysteryClues = () => board.queryAllByRole("button", { name: /？（数字不明）/ });
 
-  expect(options).toHaveAttribute("aria-expanded", "false");
+  expect(rules).toHaveAttribute("aria-expanded", "false");
   expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
   expect(screen.queryByText("？マス", { selector: "span" })).not.toBeInTheDocument();
 
-  fireEvent.click(options);
+  fireEvent.click(rules);
   fireEvent.click(screen.getByRole("checkbox", { name: "？マス" }));
-  fireEvent.click(options);
-  expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
-  expect(screen.getByText("？マス", { selector: "span" })).toBeVisible();
   expect(mysteryClues()).toHaveLength(0);
 
   fireEvent.change(screen.getByLabelText("難易度"), { target: { value: "normal" } });
@@ -144,6 +141,9 @@ test("追加オプションは閉じた状態で選択済みの項目だけを�
   } finally {
     random.mockRestore();
   }
+  expect(rules).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+  expect(screen.getByText("？マス", { selector: "span" })).toBeVisible();
   expect(screen.getByText("4×4・普通・？マスあり")).toBeInTheDocument();
   expect(mysteryClues()).toHaveLength(0);
 
@@ -154,23 +154,89 @@ test("追加オプションは閉じた状態で選択済みの項目だけを�
   }
   expect(screen.getByRole("status")).toHaveTextContent("クリア！");
   expect(mysteryClues().length).toBeGreaterThan(2);
+  expect(mysteryClues()[0]).toHaveClass("bg-white");
   expect(screen.getByText("ミス: 0回")).toBeInTheDocument();
 
-  fireEvent.click(options);
+  fireEvent.click(rules);
   expect(screen.getByRole("checkbox", { name: "？マス" })).toBeChecked();
   fireEvent.click(screen.getByRole("checkbox", { name: "？マス" }));
-  fireEvent.click(options);
+  fireEvent.click(rules);
   fireEvent.click(newBoard);
   expect(screen.queryByText("？マス", { selector: "span" })).not.toBeInTheDocument();
   expect(mysteryClues()).toHaveLength(0);
 });
 
+test("不要な数字を隠す設定は旗付きのマスも公開済みとして数え、途中の盤面と一緒に復元される", () => {
+  const { unmount } = render(<MinesweeperPage />);
+  fireEvent.click(screen.getByRole("button", { name: "オプション" }));
+  const setting = () => screen.getByRole("checkbox", { name: "必要のないヒントを消す" });
+  expect(setting()).not.toBeChecked();
+  fireEvent.click(setting());
+
+  const zero = screen.getByRole("button", { name: "1行1列: 0" });
+  fireEvent.doubleClick(zero);
+  expect(screen.getByRole("button", { name: "1行1列: 開封済み" })).toBeEmptyDOMElement();
+  fireEvent.contextMenu(coveredCell(1, 3));
+  expect(screen.getByRole("button", { name: "1行4列: 2" })).toHaveTextContent("2");
+  fireEvent.contextMenu(coveredCell(2, 4));
+  expect(screen.getByRole("button", { name: "1行4列: 開封済み" })).toBeEmptyDOMElement();
+  expect(screen.getByRole("button", { name: "2行4列: 地雷" })).toHaveTextContent("⚑");
+
+  unmount();
+  render(<MinesweeperPage />);
+  expect(screen.getByRole("button", { name: "1行4列: 開封済み" })).toBeEmptyDOMElement();
+  fireEvent.click(screen.getByRole("button", { name: "オプション" }));
+  expect(setting()).toBeChecked();
+  fireEvent.click(setting());
+  expect(screen.getByRole("button", { name: "1行4列: 2" })).toHaveTextContent("2");
+  expect(screen.getByRole("button", { name: "2行4列: 地雷" })).toHaveTextContent("⚑");
+});
+
+test("？を常に空欄にする設定は保存され、不要なヒントだけを消すと未確定の周囲にある？は残る", () => {
+  const { unmount } = render(<MinesweeperPage />);
+  fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "？マス" }));
+  const random = jest.spyOn(Math, "random").mockReturnValue(0);
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "新しい盤面" }));
+  } finally {
+    random.mockRestore();
+  }
+
+  const openOptions = () => fireEvent.click(screen.getByRole("button", { name: "オプション" }));
+  const blankMystery = () => screen.getByRole("checkbox", { name: "？を空欄にする" });
+  const firstMystery = () => screen.getByRole("button", { name: "1行1列: ？（数字不明）" });
+  openOptions();
+  expect(blankMystery()).not.toBeChecked();
+  expect(firstMystery()).toHaveTextContent("？");
+  fireEvent.click(blankMystery());
+  expect(screen.getByRole("button", { name: "1行1列: 開封済み" })).toBeEmptyDOMElement();
+  expect(coveredCell(1, 2)).toBeEnabled();
+  expect(screen.getByRole("button", { name: "2行2列: 3" })).toHaveTextContent("3");
+
+  unmount();
+  render(<MinesweeperPage />);
+  expect(screen.getByRole("button", { name: "1行1列: 開封済み" })).toBeEmptyDOMElement();
+  openOptions();
+  expect(blankMystery()).toBeChecked();
+  fireEvent.click(blankMystery());
+  const hideCompletedClues = screen.getByRole("checkbox", { name: "必要のないヒントを消す" });
+  fireEvent.click(hideCompletedClues);
+  for (const [row, col] of [[3, 2], [3, 4], [4, 2]]) fireEvent.click(coveredCell(row, col));
+  expect(firstMystery()).toHaveTextContent("？");
+  expect(screen.getByRole("button", { name: "4行1列: 開封済み" })).toBeEmptyDOMElement();
+  expect(screen.getByRole("button", { name: "ヒント" })).toBeEnabled();
+
+  fireEvent.click(hideCompletedClues);
+  expect(screen.getByRole("button", { name: "4行1列: ？（数字不明）" })).toHaveTextContent("？");
+});
+
 test("行列を有効にすると一部の行・列に数字が表示され、ダブルクリックで確定した行だけを開く", () => {
   render(<MinesweeperPage />);
-  const options = screen.getByRole("button", { name: "追加オプション" });
-  fireEvent.click(options);
+  const rules = screen.getByRole("button", { name: "追加ルール" });
+  fireEvent.click(rules);
   fireEvent.change(screen.getByLabelText("行列"), { target: { value: "count" } });
-  fireEvent.click(options);
+  fireEvent.click(rules);
   expect(screen.getByText("行列: 数")).toBeVisible();
   expect(screen.queryByRole("button", { name: /行の数:/ })).not.toBeInTheDocument();
 
@@ -183,18 +249,26 @@ test("行列を有効にすると一部の行・列に数字が表示され、�
   const row = screen.getByRole("button", { name: "3行の数: 0" });
   expect(screen.getAllByRole("button", { name: /行の数:/ })).toHaveLength(2);
   expect(screen.getAllByRole("button", { name: /列の数:/ })).toHaveLength(2);
-  expect(screen.getByRole("button", { name: "1列の数: 0" })).toBeVisible();
+  const column = screen.getByRole("button", { name: "1列の数: 0" });
+  expect(column).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "オプション" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "必要のないヒントを消す" }));
   fireEvent.click(row, { detail: 1 });
   expect(coveredCell(3, 1)).toBeEnabled();
   fireEvent.doubleClick(row);
   expect(screen.queryByRole("button", { name: /^3行\d列: 未開封/ })).not.toBeInTheDocument();
   expect(coveredCell(4, 1)).toBeEnabled();
+  expect(screen.getByRole("button", { name: "3行の数: 確定済み" })).toBeEmptyDOMElement();
+  expect(column).toHaveTextContent("0");
+  fireEvent.doubleClick(column);
+  expect(screen.getByRole("button", { name: "1列の数: 確定済み" })).toBeEmptyDOMElement();
+  expect(coveredCell(4, 4)).toBeEnabled();
   expect(screen.getByText("ミス: 0回")).toBeInTheDocument();
 });
 
 test("8×8では数字を表示する行と列がそれぞれ3〜5本になる", () => {
   render(<MinesweeperPage />);
-  fireEvent.click(screen.getByRole("button", { name: "追加オプション" }));
+  fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
   fireEvent.change(screen.getByRole("combobox", { name: "盤面サイズ" }), { target: { value: "8" } });
   fireEvent.change(screen.getByRole("combobox", { name: "行列" }), { target: { value: "blocks" } });
   expect(screen.getByText(/行・列それぞれ3〜5本/)).toBeVisible();
@@ -208,8 +282,8 @@ test("8×8では数字を表示する行と列がそれぞれ3〜5本になる",
 
 test("再読み込みで盤面の向きと進捗、次の盤面の設定、表示中のヒントを復元する", () => {
   const { unmount } = render(<MinesweeperPage />);
-  const options = screen.getByRole("button", { name: "追加オプション" });
-  fireEvent.click(options);
+  const rules = screen.getByRole("button", { name: "追加ルール" });
+  fireEvent.click(rules);
   fireEvent.change(screen.getByLabelText("盤面サイズ"), { target: { value: "8" } });
   fireEvent.change(screen.getByLabelText("難易度"), { target: { value: "normal" } });
   fireEvent.click(screen.getByRole("checkbox", { name: "？マス" }));
@@ -235,6 +309,7 @@ test("再読み込みで盤面の向きと進捗、次の盤面の設定、表�
 
   fireEvent.change(screen.getByLabelText("盤面サイズ"), { target: { value: "5" } });
   fireEvent.change(screen.getByLabelText("難易度"), { target: { value: "hard" } });
+  fireEvent.click(rules);
   fireEvent.change(screen.getByLabelText("行列"), { target: { value: "longest" } });
   const boardLabels = () => within(screen.getByRole("group", { name: "マインスイーパーの盤面" }))
     .getAllByRole("button").map((button) => button.getAttribute("aria-label"));
@@ -247,7 +322,7 @@ test("再読み込みで盤面の向きと進捗、次の盤面の設定、表�
   expect(screen.getByText("8×8・普通・？マスあり")).toBeVisible();
   expect(screen.getByRole("combobox", { name: "盤面サイズ" })).toHaveValue("5");
   expect(screen.getByRole("combobox", { name: "難易度" })).toHaveValue("hard");
-  expect(screen.getByRole("button", { name: "追加オプション" })).toHaveAttribute("aria-expanded", "false");
+  expect(screen.getByRole("button", { name: "追加ルール" })).toHaveAttribute("aria-expanded", "false");
   expect(screen.getByText("？マス", { selector: "span" })).toBeVisible();
   expect(screen.getByText("行列: 最大長")).toBeVisible();
   expect(screen.getByRole("button", { name: "旗を立てる" })).toHaveAttribute("aria-pressed", "true");

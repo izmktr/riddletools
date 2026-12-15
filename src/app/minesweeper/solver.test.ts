@@ -1,5 +1,5 @@
 import { makeLineClue, type LineClue } from "./line-clues";
-import { choosePuzzle, getLineLayouts, getPuzzleLayouts } from "./puzzles";
+import { choosePuzzle, difficulties, getLineLayouts, getPuzzleLayouts, restorePuzzle } from "./puzzles";
 import { boardSizes, decodePuzzle, inferCells, inferFromClue, inferUniqueLine, revealSafeCells, type Puzzle } from "./solver";
 
 const expectedLineCounts = { 4: [1, 3], 5: [1, 4], 6: [2, 4], 7: [2, 5], 8: [3, 5] };
@@ -73,6 +73,34 @@ describe.each(boardSizes)("一辺 %i の盤面", (size) => {
       }
     }
   });
+
+  test.each(difficulties)("%s の最大長は連続で盤面を作っても1以外の数字が表示される", (difficulty) => {
+    const random = jest.spyOn(Math, "random");
+    try {
+      for (const mysteryCells of [false, true]) {
+        const options = { mysteryCells, lineMode: "longest" } as const;
+        const count = getLineLayouts(size, difficulty, options.lineMode, mysteryCells).length;
+        for (let index = 0; index < count; index++) {
+          random.mockReturnValue((index + 0.5) / count);
+          const first = choosePuzzle(size, difficulty, "", options);
+          const next = choosePuzzle(size, difficulty, first.layout, options);
+          expect(first.lineClues.some(({ value }) => value !== 1)).toBe(true);
+          expect(next.lineClues.some(({ value }) => value !== 1)).toBe(true);
+          expect(next.layout).not.toBe(first.layout);
+        }
+      }
+    } finally {
+      random.mockRestore();
+    }
+  });
+});
+
+test("以前保存した行列の最大長がすべて1の盤面も復元できる", () => {
+  const board = restorePuzzle(5, "normal", "?x*?ox*xxoo.o*x.o**xxx?xo", "longest", { rotations: 0, flip: false });
+  expect(board?.lineClues).toEqual([
+    { axis: "row", index: 0, mode: "longest", value: 1 },
+    { axis: "column", index: 1, mode: "longest", value: 1 },
+  ]);
 });
 
 test("3枚までのどの組み合わせでも決まらないとき、全数字で確定できるマスだけを返す", () => {
