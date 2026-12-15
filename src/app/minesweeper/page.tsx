@@ -1,0 +1,324 @@
+"use client";
+
+import Link from "next/link";
+import { useState } from "react";
+import { lineClueCountRange, lineClueLabels, type LineClue, type LineMode } from "./line-clues";
+import { choosePuzzle, clueLimits, difficultyLabels, getPuzzleLayouts, type Difficulty } from "./puzzles";
+import { boardSizes, decodePuzzle, inferCells, inferFromClue, inferUniqueLine, revealSafeCells, type BoardSize, type Deductions, type Puzzle, type VisibleCell } from "./solver";
+
+type Mode = "open" | "flag";
+type Move = { cell: number; mode: Mode };
+type Game = {
+  difficulty: Difficulty;
+  layout: string;
+  puzzle: Puzzle;
+  lineClues: readonly LineClue[];
+  visible: readonly VisibleCell[];
+  misses: number;
+  mistake: Move | null;
+  hints: number;
+  hint: Move | null;
+};
+
+const difficulties = ["easy", "normal", "hard"] as const;
+const lineModes = ["none", "count", "blocks", "longest"] as const;
+const modes = [
+  { value: "open", label: "開く" },
+  { value: "flag", label: "旗を立てる" },
+] as const;
+
+function startGame(difficulty: Difficulty, layout: string, puzzle: Puzzle, lineClues: readonly LineClue[] = []): Game {
+  return { difficulty, layout, puzzle, lineClues, visible: puzzle.initial, misses: 0, mistake: null, hints: 0, hint: null };
+}
+
+function isCleared({ puzzle, visible }: Game): boolean {
+  return visible.every((cell, index) => cell !== null || puzzle.solution[index] === "mine");
+}
+
+function updateBoard(game: Game, visible: readonly VisibleCell[]): Game {
+  return { ...game, visible, mistake: null, hint: null };
+}
+
+function applyMove(game: Game, { cell, mode }: Move): Game {
+  if (mode === "open") return updateBoard(game, revealSafeCells(game.puzzle, game.visible, [cell]));
+
+  const visible = [...game.visible];
+  visible[cell] = "mine";
+  return updateBoard(game, visible);
+}
+
+function applyDeductions(game: Game, { safe, mines }: Deductions): Game {
+  if (safe.size === 0 && mines.size === 0) return game;
+  const visible = revealSafeCells(game.puzzle, game.visible, safe, { expandZeros: false });
+  for (const mine of mines) visible[mine] = "mine";
+  return updateBoard(game, visible);
+}
+
+export default function MinesweeperPage() {
+  const [size, setSize] = useState<BoardSize>(4);
+  const [difficulty, setDifficulty] = useState<Difficulty>("easy");
+  const [showOptions, setShowOptions] = useState(false);
+  const [mysteryCells, setMysteryCells] = useState(false);
+  const [lineMode, setLineMode] = useState<LineMode>("none");
+  const [game, setGame] = useState(() => {
+    const layout = getPuzzleLayouts(4, "easy")[0];
+    return startGame("easy", layout, decodePuzzle(4, layout));
+  });
+  const [mode, setMode] = useState<Mode>("open");
+  const [showHelp, setShowHelp] = useState(false);
+  const cleared = isCleared(game);
+  const activeLineMode = game.lineClues[0]?.mode;
+  const lineRange = lineClueCountRange(size);
+
+  function newGame() {
+    const { layout, puzzle, lineClues } = choosePuzzle(size, difficulty, game.layout, { mysteryCells, lineMode });
+    setGame(startGame(difficulty, layout, puzzle, lineClues));
+    setMode("open");
+  }
+
+  function play(cell: number, action: Mode) {
+    setGame((current) => {
+      if (current.visible[cell] !== null || isCleared(current)) return current;
+
+      const { safe, mines } = inferCells(current.puzzle.size, current.visible, undefined, current.lineClues);
+      if ((action === "open" ? safe : mines).has(cell)) {
+        return applyMove(current, { cell, mode: action });
+      }
+      return { ...current, misses: current.misses + 1, mistake: { cell, mode: action } };
+    });
+  }
+
+  function applyClue(cell: number) {
+    setGame((current) => {
+      if (isCleared(current)) return current;
+      return applyDeductions(current, inferFromClue(current.puzzle.size, current.visible, cell));
+    });
+  }
+
+  function applyLineClue(clue: LineClue) {
+    setGame((current) => {
+      if (isCleared(current)) return current;
+      return applyDeductions(current, inferUniqueLine(current.puzzle.size, current.visible, clue));
+    });
+  }
+
+  function requestHint() {
+    setGame((current) => {
+      if (isCleared(current)) return current;
+      const hints = current.hints + 1;
+      if (current.hint) return { ...applyMove(current, current.hint), hints };
+
+      const { safe, mines } = inferCells(current.puzzle.size, current.visible, clueLimits[current.difficulty], current.lineClues);
+      const cell = current.visible.findIndex((_, index) => safe.has(index) || mines.has(index));
+      if (cell === -1) throw new Error("No move found on an unfinished Minesweeper board");
+      return { ...current, hints, hint: { cell, mode: safe.has(cell) ? "open" : "flag" }, mistake: null };
+    });
+  }
+
+  const hintAction = game.hint?.mode === "flag" ? "旗を立てる" : "開く";
+
+  return (
+    <main className="max-w-xl mx-auto p-4 sm:p-6">
+      <div className="mb-4">
+        <Link href="/" className="text-sm text-blue-600 hover:text-blue-700 dark:text-blue-400">
+          ← トップに戻る
+        </Link>
+      </div>
+      <h1 className="text-2xl font-bold mb-4">マインスイーパー</h1>
+      <button
+        type="button"
+        className={`mb-4 h-10 px-4 rounded text-sm ${
+          showHelp ? "bg-gray-200 text-gray-800 hover:bg-gray-300" : "bg-green-100 text-green-700 hover:bg-green-200"
+        }`}
+        aria-expanded={showHelp}
+        onClick={() => setShowHelp(!showHelp)}
+      >
+        {showHelp ? "閉じる" : "使い方"}
+      </button>
+      {showHelp && (
+        <ul className="mb-4 p-4 pl-8 list-disc space-y-2 rounded border border-blue-200 bg-blue-50 text-sm text-slate-800">
+          <li>数字は斜めを含む周囲8マスの地雷の数です。すべての安全なマスを開くとクリアです。</li>
+          <li>安全と確定したマスだけを開けます。地雷と確定したマスには旗を立てられます（右クリックでも可）。</li>
+          <li>開いた数字をダブルクリック（キーボードでは Enter）すると、その数字と周囲の旗だけで確定するマスをまとめて開くか、旗を立てます。</li>
+          <li>行・列の数字をダブルクリックすると、その数字と同じ行・列の開封済みマスや旗だけで配置が一通りに決まる場合に、開封と旗立てをまとめて行います。</li>
+          <li>「ヒント」は1回目で次の一手を表示し、もう一度押すとそのマスを開くか、旗を立てます。表示と実行はそれぞれ1回と数えます。</li>
+          <li>確定していないマスや操作が合わないマスを選ぶと、盤面はそのままでミスが1回増えます。</li>
+          <li>簡単は数字2マス以下、普通は3マス以下で次の一手が見つかります。普通には3マス、難しいには4マス以上が必要な局面があります。</li>
+          <li>難易度とヒントでは、表示された行・列の数字もそれぞれ手がかり1つとして数えます。盤面全体の地雷の総数は使いません。</li>
+        </ul>
+      )}
+
+      <div className="flex flex-wrap items-end gap-2 mb-2">
+        <label className="flex flex-col gap-1 text-sm font-medium">
+          盤面サイズ
+          <select
+            value={size}
+            className="h-10 rounded border border-slate-400 px-2 bg-white text-slate-900"
+            onChange={(event) => setSize(boardSizes[event.currentTarget.selectedIndex])}
+          >
+            {boardSizes.map((option) => <option key={option} value={option}>{option}×{option}</option>)}
+          </select>
+        </label>
+        <label className="flex flex-col gap-1 text-sm font-medium">
+          難易度
+          <select
+            value={difficulty}
+            className="h-10 rounded border border-slate-400 px-2 bg-white text-slate-900"
+            onChange={(event) => setDifficulty(difficulties[event.currentTarget.selectedIndex])}
+          >
+            {difficulties.map((option) => <option key={option} value={option}>{difficultyLabels[option]}</option>)}
+          </select>
+        </label>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 mb-2">
+        <button
+          type="button"
+          className="h-10 px-4 rounded bg-slate-100 text-slate-800 text-sm hover:bg-slate-200"
+          aria-expanded={showOptions}
+          aria-controls="minesweeper-options"
+          onClick={() => setShowOptions((open) => !open)}
+        >
+          追加オプション
+        </button>
+        {!showOptions && mysteryCells && (
+          <span className="rounded bg-violet-100 px-2 py-1 text-sm text-violet-900">？マス</span>
+        )}
+        {!showOptions && lineMode !== "none" && (
+          <span className="rounded bg-teal-100 px-2 py-1 text-sm text-teal-900">行列: {lineClueLabels[lineMode]}</span>
+        )}
+      </div>
+      <div id="minesweeper-options" hidden={!showOptions} className="mb-2 rounded border border-slate-300 p-3 text-sm">
+        <label className="flex items-center gap-2 font-medium">
+          <input
+            type="checkbox"
+            checked={mysteryCells}
+            aria-describedby="minesweeper-mystery-help"
+            onChange={(event) => setMysteryCells(event.currentTarget.checked)}
+          />
+          ？マス
+        </label>
+        <p id="minesweeper-mystery-help" className="mt-1">
+          すべての地雷を特定できる範囲で、数字をなるべく多く「？」にします。
+          初期盤面に「？」がなく、開いてから現れることもあります。「新しい盤面」から適用されます。
+        </p>
+        <label className="mt-3 flex items-center gap-2 font-medium">
+          行列
+          <select
+            value={lineMode}
+            className="h-10 rounded border border-slate-400 px-2 bg-white text-slate-900"
+            aria-describedby="minesweeper-line-help"
+            onChange={(event) => setLineMode(lineModes[event.currentTarget.selectedIndex])}
+          >
+            {lineModes.map((option) => <option key={option} value={option}>{lineClueLabels[option]}</option>)}
+          </select>
+        </label>
+        <p id="minesweeper-line-help" className="mt-1">
+          行・列それぞれ{lineRange.min}〜{lineRange.max}本に、地雷の数（数）、連続する地雷の塊の数（ブロック）、または最も長い塊の長さ（最大長）を表示します。
+          「新しい盤面」から適用されます。
+        </p>
+      </div>
+      <button type="button" className="mb-4 h-10 px-4 rounded bg-blue-600 text-white text-sm hover:bg-blue-700" onClick={newGame}>
+        新しい盤面
+      </button>
+
+      <div role="group" aria-label="操作モード" className="flex flex-wrap gap-2 mb-3">
+        {modes.map(({ value, label }) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={mode === value}
+            className={`h-10 px-4 rounded text-sm ${
+              mode === value ? "bg-slate-700 text-white" : "bg-slate-100 text-slate-800 hover:bg-slate-200"
+            }`}
+            onClick={() => setMode(value)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex flex-wrap gap-x-4 text-sm mb-2">
+        <span>{game.puzzle.size}×{game.puzzle.size}・{difficultyLabels[game.difficulty]}{game.puzzle.solution.includes("?") ? "・？マスあり" : ""}</span>
+        {activeLineMode && <span>行列: {lineClueLabels[activeLineMode]}</span>}
+        <span>ミス: {game.misses}回</span>
+        <span>ヒント: {game.hints}回</span>
+      </div>
+      <button
+        type="button"
+        disabled={cleared}
+        className="mb-2 h-10 px-4 rounded bg-amber-100 text-amber-900 text-sm hover:bg-amber-200 disabled:opacity-50 disabled:cursor-not-allowed"
+        onClick={requestHint}
+      >
+        ヒント
+      </button>
+      <div
+        role="group"
+        aria-label="マインスイーパーの盤面"
+        className="grid gap-1 max-w-[26rem] p-1 rounded bg-slate-200 dark:bg-slate-700"
+        style={{ gridTemplateColumns: `${activeLineMode ? "minmax(1.75rem, 0.65fr) " : ""}repeat(${game.puzzle.size}, minmax(0, 1fr))` }}
+      >
+        {game.lineClues.map((clue) => {
+          const row = clue.axis === "row";
+          return (
+            <button
+              key={`${clue.axis}-${clue.index}`}
+              type="button"
+              disabled={cleared}
+              aria-label={`${clue.index + 1}${row ? "行" : "列"}の${lineClueLabels[clue.mode]}: ${clue.value}`}
+              className="min-h-7 rounded bg-teal-100 text-sm font-bold text-teal-900 hover:bg-teal-200 focus-visible:outline-2 focus-visible:outline-teal-700"
+              style={{ gridColumn: row ? 1 : clue.index + 2, gridRow: row ? clue.index + 2 : 1 }}
+              onClick={(event) => { if (event.detail === 0) applyLineClue(clue); }}
+              onDoubleClick={() => applyLineClue(clue)}
+            >
+              {clue.value}
+            </button>
+          );
+        })}
+        {game.visible.map((visible, index) => {
+          const mine = visible === "mine" || (cleared && visible === null);
+          const covered = visible === null && !cleared;
+          const mystery = visible === "?";
+          const canApplyClue = typeof visible === "number" && !cleared;
+          const row = Math.floor(index / game.puzzle.size) + 1;
+          const col = index % game.puzzle.size + 1;
+          const missed = game.mistake?.cell === index;
+          const hinted = game.hint?.cell === index;
+          return (
+            <button
+              key={`${index}-${covered}`}
+              type="button"
+              disabled={!covered && !canApplyClue}
+              style={activeLineMode ? { gridColumn: col + 1, gridRow: row + 1 } : undefined}
+              aria-label={`${row}行${col}列: ${covered ? "未開封" : mine ? "地雷" : mystery ? "？（数字不明）" : visible}${hinted ? `（ヒント：${hintAction}）` : ""}`}
+              className={`aspect-square rounded border text-sm sm:text-lg font-bold focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                hinted ? "border-amber-700 bg-amber-200 ring-2 ring-inset ring-amber-600 hover:bg-amber-300"
+                  : missed ? "border-red-600 bg-red-100 hover:bg-red-200"
+                  : covered ? "border-slate-400 bg-slate-300 hover:bg-slate-400"
+                    : mine ? "border-orange-300 bg-orange-100 text-orange-800"
+                      : mystery ? "border-violet-300 bg-violet-100 text-violet-900"
+                        : `border-slate-300 bg-white text-blue-900 ${canApplyClue ? "hover:bg-blue-50" : ""}`
+              }`}
+              onClick={(event) => {
+                if (covered) play(index, mode);
+                else if (canApplyClue && event.detail === 0) applyClue(index);
+              }}
+              onDoubleClick={canApplyClue ? () => applyClue(index) : undefined}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                play(index, "flag");
+              }}
+            >
+              {mine ? "⚑" : mystery ? "？" : visible}
+            </button>
+          );
+        })}
+      </div>
+      <p role="status" className={`mt-3 text-sm ${game.mistake ? "text-red-700 dark:text-red-400" : ""}`}>
+        {cleared ? `クリア！ ミス: ${game.misses}回、ヒント: ${game.hints}回`
+          : game.mistake ? `${game.mistake.mode === "open" ? "安全" : "地雷"}と確定していないマスです。ミス: ${game.misses}回`
+            : game.hint ? `次の一手：ハイライトしたマスを${game.hint.mode === "flag" ? "地雷としてマークします" : "開きます"}。もう一度ヒントを押すと実行します。`
+              : "数字を手がかりに、開くマスや旗を立てるマスを選んでください。"}
+      </p>
+    </main>
+  );
+}
