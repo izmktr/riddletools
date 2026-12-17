@@ -55,7 +55,7 @@ function applyColorMove(game: ColorGame, { cell, mask }: ColorMove): ColorGame {
 export function playColor(game: ColorGame, cell: number, cross: boolean): ColorGame {
   const mask = game.domains[cell];
   const color = knownColor(mask);
-  if (!cross && color !== undefined) return { ...game, selected: color };
+  if (color !== undefined) return cross ? game : { ...game, selected: color };
   if (colorCleared(game)) return game;
   const bit = colorBit(game.selected);
   if (cross && !(mask & bit)) return game;

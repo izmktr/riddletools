@@ -160,12 +160,11 @@ function mineCandidate({ size, mode, rules: [rule], mystery, difficulty }: RuleR
   }
 }
 
-export function generateRuleBoard(request: RuleRequest, attempts = 96): RuleBoard | null {
+export function generateRuleBoard(request: RuleRequest, attempts = 96, deadline = Date.now() + 1800): RuleBoard | null {
   let best: RuleBoard | null = null;
   if (request.count === "mine" && request.rules.includes("horizontal")) return null;
   let bestScore = -Infinity;
   let sparse = false;
-  const deadline = Date.now() + 1800;
   for (let i = 0; i < attempts && Date.now() < deadline; i++) {
     const solution = answer(request);
     if (!solution) continue;

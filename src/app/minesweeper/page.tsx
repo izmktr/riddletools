@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNextColorBoard } from "./use-next-color-board";
-import { ruleMoves, type RuleBoard } from "./placement-generator";
+import { ruleMoves, type RuleRequest } from "./placement-generator";
+import { randomLevels, ruleRanges, type StartBoard } from "./random-start";
 import { mineRuleNames, nextColorIndex, placements, ruleNames, type Placement } from "./placement";
 import ColorBoard from "./color-board";
 import { palette } from "./color-palette";
@@ -73,7 +74,16 @@ export default function MinesweeperPage() {
   });
   const [mode, setMode] = useState<Mode>("open");
   const [colorGame, setColorGame] = useState<ColorGame | null>(null);
-  const startBoard = useCallback((board: RuleBoard) => {
+  const randomLevel = settings.randomLevel ?? 1;
+  const startBoard = useCallback((board: StartBoard, options?: RuleRequest) => {
+    if (options) {
+      setSettings(current => ({
+        ...current, colorMode: options.count, lineMode: options.mode,
+        ...(options.count === "mine"
+          ? { mineRule: options.rules[0], mysteryCells: options.mystery }
+          : { colorRules: current.colorRules.map((rule, i) => options.rules[i] ?? rule), colorless: options.colorless }),
+      }));
+    }
     if ("layout" in board) {
       setGame(startGame(board.difficulty, board));
       setMode("open");
@@ -81,7 +91,7 @@ export default function MinesweeperPage() {
     } else setColorGame(startColorGame(board, board.difficulty));
     setShowRules(false);
   }, []);
-  const { waiting, failed, takeNext } = useNextColorBoard(settings, colorGame?.puzzle, startBoard, game.puzzle);
+  const { waiting, failed, takeNext, randomizing, startRandom, cancelRandom } = useNextColorBoard(settings, colorGame?.puzzle, startBoard, game.puzzle);
   const reasons = useMemo(() => colorGame ? colorReasons(colorGame) : mineReasons(game), [game, colorGame]);
   const activeRules = colorGame ? colorGame.puzzle.rules : game.rule ? [game.rule] : undefined;
   const selectedRules = colorMode === "mine" ? [settings.mineRule] : settings.colorRules.slice(0, colorMode);
@@ -114,6 +124,7 @@ export default function MinesweeperPage() {
   const lineRange = lineClueCountRange(size);
 
   function updateSettings(next: Partial<GameSettings>) {
+    if (randomizing) cancelRandom();
     setSettings((current) => ({ ...current, ...next }));
   }
 
@@ -330,8 +341,8 @@ export default function MinesweeperPage() {
           「新しい盤面」から適用されます。
         </p>
       </div>
-      <div className="mb-4 flex flex-wrap gap-2">
-        <button type="button" className="h-10 px-4 rounded bg-blue-600 text-white text-sm hover:bg-blue-700" onClick={newGame} disabled={waiting} aria-busy={waiting}>
+      <div className="mb-2 flex flex-wrap gap-2">
+        <button type="button" className="h-10 px-4 rounded bg-blue-600 text-white text-sm hover:bg-blue-700" onClick={newGame} disabled={waiting || randomizing} aria-busy={waiting}>
           {waiting ? "盤面を生成中…" : "新しい盤面"}
         </button>
         <button
@@ -343,6 +354,25 @@ export default function MinesweeperPage() {
         >
           オプション
         </button>
+      </div>
+      <div className="mb-4">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <select aria-label="ランダムのレベル" aria-describedby="random-help" value={randomLevel}
+            className="h-10 rounded border border-slate-400 bg-white px-2 text-slate-900"
+            onChange={event => updateSettings({ randomLevel: randomLevels[event.currentTarget.selectedIndex] })}>
+            {randomLevels.map(level => (
+              <option key={level} value={level}>Lv{level}（{ruleRanges[level].join("〜")}個）</option>
+            ))}
+          </select>
+          <button type="button" className="h-10 rounded bg-indigo-600 px-3 font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+            disabled={waiting || randomizing} aria-busy={randomizing}
+            onClick={() => startRandom({ size, difficulty, level: randomLevel, previousLayout: game.layout })}>
+            {randomizing ? "抽選・生成中…" : "ランダムスタート"}
+          </button>
+        </div>
+        <p id="random-help" className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+          サイズと難易度はそのまま。カラー、行列、？マス・無色マス、地雷や各色の配置ルールを各1個と数えます。
+        </p>
       </div>
       {failed && <p role="alert" className="mb-3 text-sm text-red-700 dark:text-red-400">
         盤面の生成に失敗しました。もう一度試すか、配置ルールを変更してください。現在の盤面はそのまま遊べます。

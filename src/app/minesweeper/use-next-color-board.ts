@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import { generateRandomBoard, type RandomRequest, type RandomResult, type StartBoard } from "./random-start";
 import { generateRuleBoard, type RuleRequest, type RuleBoard } from "./placement-generator";
 import { chooseColorPuzzle, type ColorPuzzle } from "./color-puzzles";
 import { createColorWorker, type ColorRequest } from "./color-worker-client";
 import type { GameSettings } from "./saved-game";
 
-export function useNextColorBoard(settings: GameSettings, previous: ColorPuzzle | undefined, start: (board: RuleBoard) => void, previousMine?: object) {
+export function useNextColorBoard(settings: GameSettings, previous: ColorPuzzle | undefined, start: (board: StartBoard, options?: RuleRequest) => void, previousMine?: object) {
   const { size, colorMode, difficulty, lineMode, colorless } = settings;
+  const [random, setRandom] = useState<RandomRequest | null>(null);
   const [waiting, setWaiting] = useState(false);
   const take = useRef<(() => void) | null>(null);
 
@@ -17,13 +19,13 @@ export function useNextColorBoard(settings: GameSettings, previous: ColorPuzzle 
     setWaiting(false);
     const rules = colorMode === "mine" ? [mineRule] : colorRules.slice(0, colorMode);
     const active = rules.some(rule => rule !== "none");
-    if (!active && colorMode === "mine") return;
-    const request: RuleRequest | ColorRequest = colorMode === "mine" || active
+    if (!random && !active && colorMode === "mine") return;
+    const request: RuleRequest | ColorRequest | RandomRequest = random ?? (colorMode === "mine" || active
       ? { size, count: colorMode, rules, difficulty, mode: lineMode, colorless, mystery: mysteryCells }
-      : [size, colorMode, difficulty, lineMode, colorless, false, previous];
+      : [size, colorMode, difficulty, lineMode, colorless, false, previous]);
     let worker: Worker | undefined;
-    let ready: RuleBoard | null | undefined;
-    let requested = false;
+    let ready: RuleBoard | RandomResult | null | undefined;
+    let requested = !!random;
     let disposed = false;
 
     function consume() {
@@ -36,8 +38,12 @@ export function useNextColorBoard(settings: GameSettings, previous: ColorPuzzle 
       disposed = true;
       worker?.terminate();
       setWaiting(false);
-      const board = ready !== undefined ? ready : Array.isArray(request) ? chooseColorPuzzle(...request) : generateRuleBoard(request);
-      if (board) start(board);
+      const board = ready !== undefined ? ready
+        : Array.isArray(request) ? chooseColorPuzzle(...request)
+        : "level" in request ? generateRandomBoard(request) : generateRuleBoard(request);
+      if (random) setRandom(null);
+      if (board && "board" in board) start(board.board, board.options);
+      else if (board) start(board);
       else {
         setFailed(true);
         setRetry(value => value + 1);
@@ -53,7 +59,7 @@ export function useNextColorBoard(settings: GameSettings, previous: ColorPuzzle 
     take.current = consume;
     try {
       worker = createColorWorker();
-      worker.onmessage = (event: MessageEvent<RuleBoard | null>) => {
+      worker.onmessage = (event: MessageEvent<RuleBoard | RandomResult | null>) => {
         if (disposed) return;
         ready = event.data;
         if (requested) consume();
@@ -69,9 +75,14 @@ export function useNextColorBoard(settings: GameSettings, previous: ColorPuzzle 
       worker?.terminate();
       take.current = null;
     };
-  }, [size, colorMode, difficulty, lineMode, colorless, previous, previousBoard, start, mineRule, colorRules, mysteryCells, retry]);
+  }, [size, colorMode, difficulty, lineMode, colorless, previous, previousBoard, start, mineRule, colorRules, mysteryCells, retry, random]);
 
   useEffect(() => setFailed(false), [size, colorMode, difficulty, lineMode, colorless, mineRule, colorRules, mysteryCells, previousBoard]);
 
-  return { waiting, failed, takeNext: () => { setFailed(false); take.current?.(); } };
+  return {
+    waiting, failed, randomizing: !!random,
+    takeNext: () => { setFailed(false); take.current?.(); },
+    startRandom: (request: RandomRequest) => { setFailed(false); setRandom(request); },
+    cancelRandom: () => setRandom(null),
+  };
 }

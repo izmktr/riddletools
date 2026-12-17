@@ -390,6 +390,21 @@ function makeColorBoard(sample = 0.99) {
   }
 }
 
+test("確定したマスは同じ色でも右クリックとShiftクリックでミスにならない", () => {
+  render(<MinesweeperPage />);
+  startColorBoard(3, true);
+  const red = screen.getAllByRole("button", { name: /^\d行\d列: 赤/ })[0];
+  const selected = screen.getByRole("button", { name: "赤" });
+  fireEvent.click(red);
+  fireEvent.contextMenu(red);
+  fireEvent.click(red, { shiftKey: true });
+  expect(screen.getByText("ミス: 0回")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "青" }));
+  fireEvent.contextMenu(red);
+  expect(selected).toHaveAttribute("aria-pressed", "false");
+  expect(screen.getByText("ミス: 0回")).toBeVisible();
+});
+
 test("色付きマスで操作色を選べ、除外があと1色になると無色マスを自動で塗る", () => {
   render(<MinesweeperPage />);
   startColorBoard(3, true);
@@ -418,6 +433,8 @@ test("色付きマスで操作色を選べ、除外があと1色になると無�
   fireEvent.click(get("1行2列: 無色、3、緑×"), { shiftKey: true });
   expect(get("1行2列: 赤、3")).toBeVisible();
   fireEvent.click(get("1行2列: 赤、3"));
+  fireEvent.contextMenu(get("1行2列: 赤、3"));
+  expect(screen.getByText("ミス: 1回")).toBeVisible();
   fireEvent.click(get("1行1列: 無色"));
   expect(get("1行1列: 赤")).toBeVisible();
 });
@@ -500,6 +517,44 @@ test("カラーモードでは？関連の項目を隠し、マインに戻す�
   expect(screen.queryByLabelText("？を空欄にする")).not.toBeInTheDocument();
   makeColorBoard();
   expect(screen.getByLabelText("？を空欄にする")).toBeChecked();
+});
+
+test("ランダムスタート後に選んだレベルと抽選された盤面・設定を復元する", () => {
+  const random = generator(54);
+  const mock = jest.spyOn(Math, "random").mockImplementation(() => random(65536) / 65536);
+  try {
+    const { unmount } = render(<MinesweeperPage />);
+    fireEvent.change(screen.getByLabelText("ランダムのレベル"), { target: { value: "3" } });
+    fireEvent.change(screen.getByLabelText("難易度"), { target: { value: "hard" } });
+    fireEvent.click(screen.getByRole("button", { name: "ランダムスタート" }));
+    expect(screen.getByRole("group", { name: "操作色" })).toBeVisible();
+    const rules = screen.getByLabelText("プレイ中の配置ルール").textContent;
+    fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
+    const mode = (screen.getByLabelText("カラーモード") as HTMLSelectElement).value;
+    unmount();
+    render(<MinesweeperPage />);
+    expect(screen.getByLabelText("ランダムのレベル")).toHaveValue("3");
+    expect(screen.getByLabelText("プレイ中の配置ルール").textContent).toBe(rules);
+    expect(screen.getByLabelText("難易度")).toHaveValue("hard");
+    fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
+    expect(screen.getByLabelText("カラーモード")).toHaveValue(mode);
+  } finally {
+    mock.mockRestore();
+  }
+});
+
+test("ランダム生成中に盤面サイズを変えたら古い結果を破棄する", () => {
+  const worker = { postMessage: jest.fn(), terminate: jest.fn() } as unknown as Worker;
+  jest.mocked(createColorWorker).mockReturnValueOnce(worker);
+  render(<MinesweeperPage />);
+  fireEvent.click(screen.getByRole("button", { name: "ランダムスタート" }));
+  expect(worker.postMessage).toHaveBeenCalledWith(expect.objectContaining({ size: 4, level: 1 }));
+  expect(screen.getByRole("button", { name: "新しい盤面" })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("盤面サイズ"), { target: { value: "6" } });
+  expect(worker.terminate).toHaveBeenCalled();
+  act(() => worker.onmessage!(new MessageEvent("message", { data: null })));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: "ランダムスタート" })).toBeEnabled();
 });
 
 test("先読みは設定変更で破棄し、ゲーム開始後に次の問題を準備する", () => {

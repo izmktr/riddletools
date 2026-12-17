@@ -1,3 +1,4 @@
+import { randomLevels, type RandomLevel } from "./random-start";
 import { validRules, mineRuleNames, type Placement } from "./placement";
 import { checkColors, checkMines, ruleMoves, type RuleMine } from "./placement-generator";
 import { makeLineClue, lineCells, lineClueCountRange, lineModes, type LineMode } from "./line-clues";
@@ -18,6 +19,7 @@ export type GameSettings = {
   blankMysteryCells: boolean;
   colorMode: ColorMode;
   colorless: boolean;
+  randomLevel?: RandomLevel;
   mineRule: Placement;
   colorRules: Placement[];
 };
@@ -190,6 +192,7 @@ function decodeSession(value: unknown): Session | null {
   return {
     settings: {
       mineRule, colorRules,
+      randomLevel: isOneOf(settings.randomLevel, randomLevels) ? settings.randomLevel : 1,
       size: settings.size,
       difficulty: settings.difficulty,
       mysteryCells: settings.mysteryCells,
