@@ -1,6 +1,7 @@
-import { allColors, colorBit, colors, inferColors, isUniqueColoring, knownColor, reduceLocalClues, type Color, type ColorCount, type ColorLine } from "./color-solver";
-import { buildCore, expand, generator, simpleBoard, withLines } from "./color-generator";
-import { overlapSeeds, startingPoints } from "./color-layouts";
+import { colorConstraints, placementConstraints, search, type Placement } from "./placement";
+import { startingBoards } from "./color-layouts";
+import { allColors, alternateCells, colorBit, colors, inferColors, isUniqueColoring, knownColor, reduceLocalClues, type Color, type ColorCount, type ColorLine } from "./color-solver";
+import { asDraft, generator, materialize, mutate, readDraft, startDraft, type BoardOptions, type Draft } from "./color-generator";
 import { lineCells, type LineMode } from "./line-clues";
 import { clueLimits, difficulties, orientedLine, orientedSources, type Difficulty } from "./puzzles";
 import { neighbors, type BoardSize } from "./solver";
@@ -10,6 +11,7 @@ export type ColorMode = (typeof colorModes)[number];
 export const colorModeLabels = { mine: "マイン", 2: "2色", 3: "3色", 4: "4色" };
 
 export type ColorPuzzle = {
+  rules?: Placement[];
   size: BoardSize;
   count: ColorCount;
   solution: readonly Color[];
@@ -28,6 +30,11 @@ function shuffle<T>(items: T[], random: () => number): T[] {
 }
 
 export function solveColors(puzzle: ColorPuzzle, limit?: 2 | 3): boolean {
+  if (puzzle.rules) {
+    const proof = search(puzzle.initial, colorConstraints(puzzle), 512);
+    return proof.unique && (limit === undefined || proof.depth <= limit - 2)
+      && proof.models[0].every((mask, i) => mask === colorBit(puzzle.solution[i]));
+  }
   const { size, numbers, lines } = puzzle;
   let domains = limit && lines.length ? reduceLocalClues(size, puzzle.initial, numbers, limit) : puzzle.initial;
   const covered = new Set(lines.flatMap((line) => lineCells(size, line)));
@@ -70,96 +77,126 @@ function exhaustSingles({ size, initial, numbers, lines }: ColorPuzzle) {
   return { domains, rounds };
 }
 
-function rate(puzzle: ColorPuzzle, requested: Difficulty) {
+export function lineImpact(board: ColorPuzzle) {
+  const { size, initial, numbers, lines, solution } = board;
+  const extra = board.rules ? placementConstraints(size, board.rules) : [];
+  const target = Math.ceil(size ** 2 / 5);
+  const affected = alternateCells(size, initial, numbers, [], solution, Math.max(size, target), extra);
+  if (affected.size < Math.max(size, target) || new Set([...affected].map(i => i % size)).size < 3
+    || new Set([...affected].map(i => Math.floor(i / size))).size < 3) return 0;
+  for (const axis of ["row", "column"] as const) {
+    if (!alternateCells(size, initial, numbers, lines.filter(l => l.axis === axis), solution, 1, extra).size) return 0;
+  }
+  return affected.size;
+}
+
+function assess(puzzle: ColorPuzzle, requested: Difficulty) {
   const { initial, size, numbers, lines, count, solution } = puzzle;
-  if (new Set(solution).size !== count || (lines.length && lines[0].mode === "longest" && lines.every(line => line.value === 1))) return;
-  const visible = initial.filter((mask, i) => knownColor(mask) !== undefined || numbers[i] !== null).length;
-  if (visible > size ** 2 / 2) return;
-
+  if (initial.filter((mask, i) => knownColor(mask) === undefined && numbers[i] === null).length < initial.length / 2) {
+    return { stuck: [] };
+  }
   const { domains, rounds } = exhaustSingles(puzzle);
-  const unresolved = domains.filter(mask => knownColor(mask) === undefined).length;
-  const rest = { ...puzzle, initial: domains };
-  if (unresolved && !isUniqueColoring(size, domains, numbers, lines, solution)) return;
-  const level = !unresolved || solveColors(rest, 2) ? 0 : solveColors(rest, 3) ? 1 : 2;
-  if (level > difficulties.indexOf(requested)) return;
-  // Lexicographic priority: required clue group, stalled cells, propagation
-  // rounds, then fewer initially visible cells (including uncolored numbers).
-  const score = ((level * 100 + unresolved) * 100 + rounds) * 100 - visible;
-  return { puzzle, score, difficulty: difficulties[level] };
+  const remaining = [0, 0, 0, 0];
+  const unknown = (masks: readonly number[]) => masks.flatMap((mask, i) => knownColor(mask) === undefined ? [i] : []);
+  const stalled = unknown(domains);
+  for (const cell of stalled) remaining[Number(cell % size >= size / 2) + 2 * Number(Math.floor(cell / size) >= size / 2)]++;
+  if (requested === "hard" && size === 8 && (Math.min(...remaining) < 3 || stalled.length < 28)) {
+    return { stuck: stalled };
+  }
+  let current = domains;
+  let level = 0;
+  let comparisons = 0;
+  let stuck = stalled;
+  while (stuck.length) {
+    const pair = inferColors(size, current, numbers, lines, 2, true);
+    if (pair.every((mask, i) => mask === current[i])) {
+      if (requested === "easy" || stuck.length > 18) return { stuck };
+      level = 1;
+      const triple = inferColors(size, current, numbers, lines, 3, true);
+      if (triple.every((mask, i) => mask === current[i])) {
+        if (requested !== "hard" || !isUniqueColoring(size, current, numbers, lines, solution)) return { stuck };
+        level = 2;
+        break;
+      }
+      current = triple;
+    } else current = pair;
+    comparisons++;
+    current = exhaustSingles({ ...puzzle, initial: current }).domains;
+    stuck = unknown(current);
+  }
+  if (new Set(solution).size !== count || (lines[0]?.mode === "longest" && lines.every(l => l.value === 1))
+    || (lines.length && !lineImpact(puzzle))) return { stuck: [] };
+  const score = level * 10000 + stalled.length * 4 + Math.min(...remaining) * 8 + comparisons * 3 + rounds + unknown(initial).length;
+  return { puzzle, score, difficulty: difficulties[level], stuck: [] };
 }
 
-// Score the playable board after repeatedly applying every single clue,
-// including line clues. Reward work remaining in several parts of the board.
-function expandChallenge(core: ColorPuzzle, size: 6 | 7 | 8, mode: LineMode, pick: (limit: number) => number) {
-  const random = () => pick(0x100000000) / 0x100000000;
-  const seeds = shuffle([...overlapSeeds[size][core.count]], random);
-  let best: ColorPuzzle | undefined;
-  let bestScore = -1;
-  for (const seed of seeds) {
-    const palette = shuffle(colors.slice(0, core.count), random);
-    const puzzle = withLines(expand(core, size, seed, palette), mode, pick(0x100000000));
-    const { domains } = exhaustSingles(puzzle);
-    const remaining = [0, 0, 0, 0];
-    domains.forEach((mask, cell) => {
-      if (knownColor(mask) !== undefined) return;
-      const quadrant = Number(cell % size >= size / 2) + 2 * Number(Math.floor(cell / size) >= size / 2);
-      remaining[quadrant]++;
-    });
-    const total = remaining.reduce((a, b) => a + b);
-    // A single comparison can unlock a long chain. Sample one such move
-    // and prefer boards that still need reasoning after that chain ends.
-    const pair = inferColors(size, domains, puzzle.numbers, puzzle.lines, 2, true);
-    const afterPair = exhaustSingles({ ...puzzle, initial: pair }).domains;
-    const later = afterPair.filter(mask => knownColor(mask) === undefined).length;
-    const score = total + 2 * Math.min(...remaining) + Math.min(later, size * 2);
-    if (score > bestScore) {
-      bestScore = score;
-      best = puzzle;
+// Compare which cells share a color, independent of the palette names.
+// Take the closest rotation/reflection so that flipping a familiar board
+// cannot earn a novelty bonus.
+export function boardDistance(size: BoardSize, a: Draft, b: Draft) {
+  let closest = Infinity;
+  for (let turn = 0; turn < 8; turn++) {
+    const source = orientedSources(size, { rotations: turn % 4, flip: turn >= 4 });
+    let marks = 0;
+    let pairs = 0;
+    for (let i = 0; i < source.length; i++) {
+      if (a.marks[i] !== b.marks[source[i]]) marks++;
+      for (let j = 0; j < i; j++) {
+        if ((a.solution[i] === a.solution[j]) !== (b.solution[source[i]] === b.solution[source[j]])) pairs++;
+      }
     }
-    if (total >= size * size * 0.5 && Math.min(...remaining) >= 3 && later >= size * 2) break;
+    closest = Math.min(closest, marks + 2 * pairs / source.length);
   }
-  return best!;
+  return closest;
 }
 
-function generate(size: BoardSize, count: ColorCount, difficulty: Difficulty, mode: LineMode, colorless: boolean) {
+function generate(options: BoardOptions, difficulty: Difficulty, previous: ColorPuzzle | undefined, iterations: number) {
   const pick = generator(Math.floor(Math.random() * 0x100000000));
-  const seeds = startingPoints[count];
-  let best: ReturnType<typeof rate>;
-  // Large boards use independently solvable outer clues that cannot simplify the core.
-  const small = size <= 5;
-  const attempts = size === 5 ? 72 : 48;
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    const fresh = difficulty === "easy" || attempt % 3 === 0;
-    const target = small && difficulty === "hard" && attempt >= 24 && attempt % 3 === 1 ? "normal" : difficulty;
-    const pool = target === "easy" ? [] : seeds[target][Number(colorless)];
-    const seed = fresh ? pick(0x100000000) : pool[pick(pool.length)];
-    const core = buildCore(count, colorless, seed, fresh || (!small && attempt >= 40) ? undefined : pick);
-    const board = size === 5 ? expand(core, size, pick(0x100000000)) : core;
-    const candidate = rate(small ? withLines(board, mode, pick(0x100000000)) : board, difficulty);
-    if (!candidate) continue;
-    if (!best || candidate.score > best.score) best = candidate;
-    if (best.difficulty === difficulty && attempt >= 8) break;
+  const { size, mode, count, colorless } = options;
+  const compatible = previous && previous.size === size && previous.count === count && (previous.lines[0]?.mode ?? "none") === mode
+    && previous.numbers.some((n, i) => n !== null && knownColor(previous.initial[i]) === undefined) === colorless;
+  const key = [size, count, mode, Number(colorless), difficulty].join("-");
+  const starts = startingBoards[key] ?? [];
+  const prior = compatible ? asDraft(previous) : undefined;
+  const seed = starts.length ? readDraft(starts[pick(starts.length)], mode) : undefined;
+  let parent: Draft | undefined;
+  let best: { puzzle: ColorPuzzle; difficulty: Difficulty; score: number } | undefined;
+  let stuck: number[] = [];
+  for (let i = 0; i < iterations; i++) {
+    // Alternate walks from the previous game, the best candidate and a
+    // fresh set of clues. Failed edits can be repaired at the stalled cells.
+    if (i % 16 === 0) {
+      if (i === 0) parent = seed;
+      else if (i % 48 === 16) parent = prior;
+      else if (i % 48 === 32 && best) parent = asDraft(best.puzzle);
+      else parent = undefined;
+      stuck = [];
+    }
+    const draft: Draft = !parent ? startDraft(options, pick) : i === 0 ? parent : mutate(parent, options, pick, stuck);
+    const candidate = assess(materialize(options, draft), difficulty);
+    if (candidate.puzzle) {
+      const distance = prior ? boardDistance(size, draft, prior) : 0;
+      const novelty = prior && !distance ? -1000 : distance * 4;
+      const score = candidate.score + novelty + pick(10) - (i === 0 ? 100 : 0);
+      if (!best || score > best.score) best = { ...candidate, score };
+      parent = draft;
+      stuck = [];
+    } else if (!parent || !stuck.length || candidate.stuck.length < stuck.length) {
+      parent = draft;
+      stuck = candidate.stuck;
+    } else if (best) {
+      parent = asDraft(best.puzzle);
+      stuck = [];
+    }
   }
-  if (!best) {
-    const board = simpleBoard(size === 5 ? 5 : 4, count, colorless, pick);
-    return {
-      puzzle: withLines(small ? board : expand(board, size, pick(0x100000000)), mode, pick(0x100000000)),
-      difficulty: "easy" as const,
-    };
-  }
-  if (size === 4 || size === 5) return best;
-  if (best.difficulty !== "easy") {
-    return { puzzle: expandChallenge(best.puzzle, size, mode, pick), difficulty: best.difficulty };
-  }
-  const board = expand(best.puzzle, size, pick(0x100000000));
-  return { puzzle: withLines(board, mode, pick(0x100000000)), difficulty: best.difficulty };
+  return best ?? { puzzle: materialize(options, startDraft(options, pick, true)), difficulty: "easy" as const };
 }
 
 export function chooseColorPuzzle(
   size: BoardSize, count: ColorCount, difficulty: Difficulty, mode: LineMode, colorless: boolean, mystery: boolean,
-  previous?: ColorPuzzle,
+  previous?: ColorPuzzle, iterations = 18,
 ): ColorPuzzle & { difficulty: Difficulty } {
-  const { puzzle: base, difficulty: actual } = generate(size, count, difficulty, mode, colorless);
+  const { puzzle: base, difficulty: actual } = generate({ size, count, mode, colorless }, difficulty, previous, iterations);
   const sources = orientedSources(size, { rotations: Math.floor(Math.random() * 4), flip: Math.random() < 0.5 });
   const palette = shuffle(colors.slice(0, count), Math.random);
   if (previous?.size === size && sources.every((cell, index) => palette[base.solution[cell]] === previous.solution[index])) {
@@ -170,11 +207,19 @@ export function chooseColorPuzzle(
     const line = { ...clue, ...orientedLine(size, sources, clue) };
     return line.mode === "count" ? { ...line, color: palette[line.color] } : line;
   });
+  function hasMystery(cell: number) {
+    return mystery && base.numbers[cell] === null && knownColor(base.initial[cell]) !== undefined;
+  }
   const puzzle = {
     ...base, solution, lines, difficulty: actual,
     initial: sources.map((cell, index) => base.initial[cell] === allColors(count) ? allColors(count) : colorBit(solution[index])),
     numbers: sources.map((cell) => base.numbers[cell]),
-    mystery: sources.map((cell) => mystery && base.numbers[cell] === null && knownColor(base.initial[cell]) !== undefined),
+    mystery: sources.map(hasMystery),
   };
+  // The witness search has a node budget and visits cells in board order.
+  // Keep the verified orientation if the transformed one runs out of budget.
+  if (lines.length && !lineImpact(puzzle)) {
+    return { ...base, difficulty: actual, mystery: base.initial.map((_, i) => hasMystery(i)) };
+  }
   return puzzle;
 }

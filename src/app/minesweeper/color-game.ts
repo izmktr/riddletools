@@ -1,5 +1,6 @@
+import { colorConstraints, search } from "./placement";
 import type { ColorPuzzle } from "./color-puzzles";
-import { colorBit, colors, inferColors, knownColor, type Color } from "./color-solver";
+import { colorBit, colors, inferColors, knownColor, propagate, type Color } from "./color-solver";
 import { clueLimits, type Difficulty } from "./puzzles";
 
 export type ColorMove = { cell: number; mask: number };
@@ -24,6 +25,19 @@ export function colorCleared(game: ColorGame): boolean {
 
 function colorDeductions(game: ColorGame, hint = false): number[] {
   const { puzzle, domains, difficulty } = game;
+  if (puzzle.rules) {
+    const constraints = colorConstraints(puzzle);
+    if (hint) {
+      const local = [...domains];
+      if (propagate(local, constraints) && local.some((mask, i) => mask !== domains[i])) return local;
+    }
+    const proof = search(domains, constraints, 512);
+    if (proof.unique) return proof.models[0];
+    // Extra player marks may change the branch order. The original
+    // position was proved unique within the generation budget.
+    const original = search(puzzle.initial, constraints, 512);
+    return original.unique ? original.models[0] : [...domains];
+  }
   return inferColors(puzzle.size, domains, puzzle.numbers, puzzle.lines, hint ? clueLimits[difficulty] : undefined, hint);
 }
 

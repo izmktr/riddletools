@@ -1,4 +1,12 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { generator } from "./color-generator";
+import { createColorWorker } from "./color-worker-client";
+import { chooseColorPuzzle } from "./color-puzzles";
+
+jest.mock("./color-worker-client", () => ({
+  createColorWorker: jest.fn(() => { throw new Error("No worker in jsdom"); }),
+}));
+
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import MinesweeperPage from "./page";
 import { gameCookieName } from "./saved-game";
 
@@ -88,10 +96,14 @@ test("ヒントは操作を明かさずに確定マスを表示してから実�
   expect(screen.getByRole("button", { name: "1行2列: 未開封（ヒント）" })).toBeEnabled();
   expect(screen.getByRole("status").textContent).toBe(status);
   expect(screen.getByText("ヒント: 1回")).toBeInTheDocument();
+  expect(screen.getByLabelText("ヒントの根拠")).toHaveTextContent("1行1列の「0」");
+  expect(screen.getByRole("button", { name: "1行1列: 0" })).toHaveClass("outline-sky-500");
 
   fireEvent.click(hint);
   expect(screen.getByRole("button", { name: "1行2列: 1" })).toBeInTheDocument();
   expect(screen.getByText("ヒント: 2回")).toBeInTheDocument();
+  expect(screen.queryByLabelText("ヒントの根拠")).toBeNull();
+  expect(screen.getByRole("button", { name: "1行1列: 0" })).not.toHaveClass("outline-sky-500");
 
   fireEvent.click(hint);
   expect(screen.getByRole("button", { name: "1行3列: 未開封（ヒント）" })).toBeEnabled();
@@ -366,7 +378,7 @@ function startColorBoard(count: 2 | 3 | 4, colorless = false) {
   fireEvent.change(screen.getByLabelText("カラーモード"), { target: { value: String(count) } });
   if (colorless) fireEvent.click(screen.getByRole("checkbox", { name: "無色マスを加える" }));
   fireEvent.change(screen.getByLabelText("行列"), { target: { value: "count" } });
-  makeColorBoard(count === 2 ? 0.97 : 0.99);
+  makeColorBoard(count === 2 ? 0.97 : 0.96);
 }
 
 function makeColorBoard(sample = 0.99) {
@@ -384,21 +396,28 @@ test("色付きマスで操作色を選べ、除外があと1色になると無�
   expect(screen.getByRole("button", { name: "追加ルール" })).toHaveAttribute("aria-expanded", "false");
   const get = (name: string | RegExp) => screen.getByRole("button", { name });
 
-  fireEvent.doubleClick(get("4列の緑の数: 2"));
-  expect(get("2行3列: 無色、4")).toBeVisible();
+  fireEvent.doubleClick(get("2列の青の数: 2"));
+  expect(get("1行2列: 無色、3")).toBeVisible();
   fireEvent.click(screen.getAllByRole("button", { name: /^\d行\d列: 赤/ })[0]);
   expect(get("赤")).toHaveAttribute("aria-pressed", "true");
-  fireEvent.contextMenu(get("2行3列: 無色、4"));
-  expect(get("2行3列: 無色、4")).toBeVisible();
+  fireEvent.contextMenu(get("1行2列: 無色、3"));
+  expect(get("1行2列: 無色、3")).toBeVisible();
   expect(screen.getByText("ミス: 1回")).toBeVisible();
 
   fireEvent.click(get("緑"));
-  fireEvent.contextMenu(get("2行3列: 無色、4"));
-  expect(get("2行3列: 無色、4、緑×")).toBeVisible();
+  fireEvent.contextMenu(get("1行2列: 無色、3"));
+  const marked = get("1行2列: 無色、3、緑×");
+  expect(marked).toBeVisible();
+  const green = within(get("緑")).getByTitle("緑").parentElement!;
+  const blue = within(get("青")).getByTitle("青").parentElement!;
+  const exclusion = within(marked).getByTitle("緑×").parentElement!;
+  expect(exclusion.querySelector("path")).toHaveAttribute("d", green.querySelector("path")!.getAttribute("d"));
+  expect(exclusion.querySelector("path")).not.toHaveAttribute("d", blue.querySelector("path")!.getAttribute("d"));
+  expect(exclusion.querySelector("path[stroke]")).toBeInTheDocument();
   fireEvent.click(get("青"));
-  fireEvent.click(get("2行3列: 無色、4、緑×"), { shiftKey: true });
-  expect(get("2行3列: 赤、4")).toBeVisible();
-  fireEvent.click(get("2行3列: 赤、4"));
+  fireEvent.click(get("1行2列: 無色、3、緑×"), { shiftKey: true });
+  expect(get("1行2列: 赤、3")).toBeVisible();
+  fireEvent.click(get("1行2列: 赤、3"));
   fireEvent.click(get("1行1列: 無色"));
   expect(get("1行1列: 赤")).toBeVisible();
 });
@@ -406,10 +425,10 @@ test("色付きマスで操作色を選べ、除外があと1色になると無�
 test("色付き行列をダブルクリックするとその行列だけで決まるマスをまとめて塗る", () => {
   render(<MinesweeperPage />);
   startColorBoard(2);
-  fireEvent.doubleClick(screen.getByRole("button", { name: "1列の青の数: 4" }));
-  expect(screen.getByRole("button", { name: "1行1列: 青" })).toBeVisible();
-  expect(screen.getByRole("button", { name: "4行1列: 青" })).toBeVisible();
-  expect(screen.getByRole("button", { name: "2行4列: 無色" })).toBeVisible();
+  fireEvent.doubleClick(screen.getByRole("button", { name: "4行の赤の数: 4" }));
+  expect(screen.getByRole("button", { name: "4行1列: 赤" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "4行4列: 赤" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "2行1列: 無色" })).toBeVisible();
 });
 
 test("8×8のカラーモードの進捗、保留中のヒント、次の盤面の設定をCookieから復元する", () => {
@@ -427,12 +446,14 @@ test("8×8のカラーモードの進捗、保留中のヒント、次の盤面�
   const boardLabels = () => within(screen.getByRole("group", { name: "マインスイーパーの盤面" }))
     .getAllByRole("button").map((button) => button.getAttribute("aria-label"));
   fireEvent.click(palette().getByRole("button", { name: "緑" }));
-  fireEvent.contextMenu(screen.getByRole("button", { name: "2行6列: 無色、3" }));
-  expect(screen.getByRole("button", { name: "2行6列: 無色、3、緑×" })).toBeVisible();
+  fireEvent.contextMenu(screen.getByRole("button", { name: "1行1列: 無色、2" }));
+  expect(screen.getByRole("button", { name: "1行1列: 無色、2、緑×" })).toBeVisible();
   const hintButton = () => screen.getByRole("button", { name: "ヒント" });
   const beforeHint = boardLabels();
   expect(beforeHint.join("")).not.toContain("？");
   fireEvent.click(hintButton());
+  const reasons = screen.getByLabelText("ヒントの根拠").textContent;
+  expect(reasons).toMatch(/数字|行列/);
   const highlighted = screen.getByRole("button", { name: /、ヒント$/ }).getAttribute("aria-label");
   expect(highlighted).toMatch(/無色/);
   const labels = boardLabels();
@@ -445,6 +466,7 @@ test("8×8のカラーモードの進捗、保留中のヒント、次の盤面�
 
   render(<MinesweeperPage />);
   expect(boardLabels()).toEqual(labels);
+  expect(screen.getByLabelText("ヒントの根拠").textContent).toBe(reasons);
   expect(screen.getByText("8×8・難しい・4色")).toBeVisible();
   expect(palette().getByRole("button", { name: "緑" })).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByText("ヒント: 1回")).toBeVisible();
@@ -478,4 +500,104 @@ test("カラーモードでは？関連の項目を隠し、マインに戻す�
   expect(screen.queryByLabelText("？を空欄にする")).not.toBeInTheDocument();
   makeColorBoard();
   expect(screen.getByLabelText("？を空欄にする")).toBeChecked();
+});
+
+test("先読みは設定変更で破棄し、ゲーム開始後に次の問題を準備する", () => {
+  const workers: Worker[] = [];
+  const factory = jest.mocked(createColorWorker);
+  factory.mockImplementation(() => {
+    const worker = { postMessage: jest.fn(), terminate: jest.fn() } as unknown as Worker;
+    workers.push(worker);
+    return worker;
+  });
+  try {
+    const { unmount } = render(<MinesweeperPage />);
+    fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
+    const mode = screen.getByLabelText("カラーモード");
+    fireEvent.change(mode, { target: { value: "2" } });
+    fireEvent.change(mode, { target: { value: "3" } });
+    expect(workers[0].terminate).toHaveBeenCalled();
+    const next = () => screen.getByRole("button", { name: "新しい盤面" });
+    fireEvent.click(next());
+    const waiting = () => screen.getByRole("button", { name: "盤面を生成中…" });
+    expect(waiting()).toBeDisabled();
+    function deliver(index: number, count: 2 | 3) {
+      const data = chooseColorPuzzle(4, count, "easy", "none", false, false);
+      act(() => workers[index].onmessage!(new MessageEvent("message", { data })));
+    }
+    deliver(0, 2);
+    expect(waiting()).toBeDisabled();
+    deliver(1, 3);
+    expect(screen.getByText("4×4・簡単・3色")).toBeVisible();
+    expect(workers[2].postMessage).toHaveBeenCalledTimes(1);
+    deliver(2, 3);
+    fireEvent.click(next());
+    expect(next()).toBeEnabled();
+    expect(workers).toHaveLength(4);
+    unmount();
+    expect(workers[3].terminate).toHaveBeenCalled();
+  } finally {
+    factory.mockImplementation(() => { throw new Error("No worker in jsdom"); });
+  }
+});
+
+test("配置ルールを地雷と色別に設定でき、生成後は盤面とともに復元する", () => {
+  const random = generator(198);
+  const mock = jest.spyOn(Math, "random").mockImplementation(() => random(65536) / 65536);
+  try {
+    let page = render(<MinesweeperPage />);
+    const open = () => fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
+    const select = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    const next = () => fireEvent.click(screen.getByRole("button", { name: "新しい盤面" }));
+    open();
+    select("地雷の配置ルール", "groups");
+    expect(screen.getByText(/2・3・4個のどれか/)).toBeVisible();
+    next();
+    expect(screen.getByText("地雷・同じ塊")).toBeVisible();
+    page.unmount();
+    page = render(<MinesweeperPage />);
+    expect(screen.getByText("地雷・同じ塊")).toBeVisible();
+    open();
+    select("カラーモード", "3");
+    select("赤の配置ルール", "equal");
+    expect(screen.getByLabelText("青の配置ルール")).toHaveValue("none");
+    next();
+    expect(screen.getByText("赤・縦横均等")).toBeVisible();
+    page.unmount();
+    render(<MinesweeperPage />);
+    expect(screen.getByText("赤・縦横均等")).toBeVisible();
+  } finally {
+    mock.mockRestore();
+  }
+});
+
+test("横隣はカラー専用で、使用色数に合わせて相手の色を表示する", () => {
+  render(<MinesweeperPage />);
+  fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
+  const mine = within(screen.getByLabelText("地雷の配置ルール"));
+  expect(mine.queryByText("横隣")).toBeNull();
+  expect(mine.getByText("環状")).toBeInTheDocument();
+  expect(mine.getByText("桂馬禁止")).toBeInTheDocument();
+  const select = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  select("カラーモード", "2");
+  select("青の配置ルール", "horizontal");
+  expect(screen.getByText(/青の左右.*赤が必要/)).toBeVisible();
+  select("カラーモード", "4");
+  expect(screen.getByText(/青の左右.*緑が必要/)).toBeVisible();
+  select("黄の配置ルール", "horizontal");
+  expect(screen.getByText(/黄の左右.*赤が必要/)).toBeVisible();
+});
+
+test("生成できないときはプレイ中の盤面を維持して再試行できる", () => {
+  const worker = { postMessage: jest.fn(), terminate: jest.fn() } as unknown as Worker;
+  jest.mocked(createColorWorker).mockReturnValueOnce(worker);
+  render(<MinesweeperPage />);
+  const cell = coveredCell(4, 4);
+  fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
+  fireEvent.change(screen.getByLabelText("地雷の配置ルール"), { target: { value: "cover" } });
+  fireEvent.click(screen.getByRole("button", { name: "新しい盤面" }));
+  act(() => worker.onmessage!(new MessageEvent("message", { data: null })));
+  expect(screen.getByRole("alert")).toHaveTextContent("盤面の生成に失敗しました");
+  expect(cell).toBeEnabled();
+  expect(screen.getByRole("button", { name: "新しい盤面" })).toBeEnabled();
 });

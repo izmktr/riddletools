@@ -1,6 +1,8 @@
-import { lineCells, lineClueCountRange, lineModes, type LineMode } from "./line-clues";
+import { validRules, mineRuleNames, type Placement } from "./placement";
+import { checkColors, checkMines, ruleMoves, type RuleMine } from "./placement-generator";
+import { makeLineClue, lineCells, lineClueCountRange, lineModes, type LineMode } from "./line-clues";
 import { clueLimits, difficulties, restorePuzzle, type choosePuzzle, type Difficulty } from "./puzzles";
-import { boardSizes, inferCells, type BoardSize, type VisibleCell } from "./solver";
+import { decodePuzzle, boardSizes, inferCells, type BoardSize, type VisibleCell } from "./solver";
 import { colorModes, matchesColorDifficulty, type ColorMode, type ColorPuzzle } from "./color-puzzles";
 import type { ColorGame } from "./color-game";
 import { allColors, colorBit, colorCounts, colorLineValue, colors, inferColors, sameColorCount, type Color, type ColorLine } from "./color-solver";
@@ -16,9 +18,12 @@ export type GameSettings = {
   blankMysteryCells: boolean;
   colorMode: ColorMode;
   colorless: boolean;
+  mineRule: Placement;
+  colorRules: Placement[];
 };
 export type Game = ReturnType<typeof choosePuzzle> & {
   difficulty: Difficulty;
+  rule?: Placement;
   visible: readonly VisibleCell[];
   misses: number;
   mistake: Move | null;
@@ -95,7 +100,12 @@ function readColorGame(value: unknown): ColorGame | null | undefined {
     return amount < min || amount > max;
   }))) return;
   const puzzle: ColorPuzzle = { size, count, solution: solved, initial: starts, numbers: marks, mystery: hidden, lines: clues };
-  if (!matchesColorDifficulty(puzzle, value.difficulty)) return;
+  const rules = value.puzzle.rules;
+  if (rules !== undefined) {
+    if (!validRules(rules, count) || !rules.some(r => r !== "none")) return;
+    puzzle.rules = rules;
+    if (checkColors(puzzle) !== value.difficulty) return;
+  } else if (!matchesColorDifficulty(puzzle, value.difficulty)) return;
   const mistake = value.mistake;
   if (mistake !== null && (!isCount(mistake) || mistake >= length)) return;
   const game: ColorGame = { puzzle, difficulty: value.difficulty, selected: value.selected, domains, misses: value.misses, hints: value.hints, mistake, hint: null };
@@ -103,11 +113,27 @@ function readColorGame(value: unknown): ColorGame | null | undefined {
     if (!isRecord(value.hint) || !isCount(value.hint.cell) || value.hint.cell >= length || !isCount(value.hint.mask)) return;
     const { cell, mask } = value.hint;
     if (mask === domains[cell] || (mask & domains[cell]) !== mask) return;
-    const proved = inferColors(size, domains, marks, clues, clueLimits[value.difficulty])[cell];
+    const proved = puzzle.rules ? colorBit(solved[cell]) : inferColors(size, domains, marks, clues, clueLimits[value.difficulty])[cell];
     if ((proved & mask) !== proved) return;
     game.hint = { cell, mask };
   }
   return game;
+}
+
+function restoreRuleMine(size: BoardSize, layout: string, difficulty: Difficulty, rule: unknown, stored: unknown, mode: GameSettings["lineMode"]): RuleMine | undefined {
+  if (!isOneOf(rule, mineRuleNames) || rule === "none" || layout.length !== size ** 2 || /[^*.ox]/.test(layout)
+    || !Array.isArray(stored) || stored.length > size * 2) return;
+  const puzzle = decodePuzzle(size, layout);
+  const lineClues: RuleMine["lineClues"] = [];
+  for (const line of stored) {
+    if (!isRecord(line) || (line.axis !== "row" && line.axis !== "column") || mode === "none"
+      || !isCount(line.index) || line.index >= size || lineClues.some(l => l.axis === line.axis && l.index === line.index)) return;
+    lineClues.push(makeLineClue(puzzle, mode, line.axis, line.index));
+  }
+  const proof = checkMines(size, puzzle.initial, lineClues, rule);
+  if (!proof.unique || difficulties[Math.min(2, proof.depth)] !== difficulty
+    || proof.models[0].some((mask, i) => (mask === 1) !== (layout[i] === "*"))) return;
+  return { layout, difficulty, rule, puzzle, lineClues, orientation: { rotations: 0, flip: false } };
 }
 
 function decodeSession(value: unknown): Session | null {
@@ -126,7 +152,12 @@ function decodeSession(value: unknown): Session | null {
     || !isCount(game.hints) || !isCount(game.misses) || typeof game.progress !== "string"
     || game.progress.length !== game.size ** 2 || /[^.*o]/.test(game.progress)) return null;
 
-  const board = restorePuzzle(game.size, game.difficulty, game.layout, game.lineMode, {
+  const mineRule = settings.mineRule ?? "none";
+  const colorRules = settings.colorRules ?? Array(4).fill("none");
+  if (!isOneOf(mineRule, mineRuleNames) || !validRules(colorRules, 4)) return null;
+  const board: (ReturnType<typeof restorePuzzle> & { rule?: Placement }) | null | undefined = game.rule !== undefined
+    ? restoreRuleMine(game.size, game.layout, game.difficulty, game.rule, game.lines, game.lineMode)
+    : restorePuzzle(game.size, game.difficulty, game.layout, game.lineMode, {
     rotations: game.rotations,
     flip: game.flip,
   });
@@ -150,7 +181,7 @@ function decodeSession(value: unknown): Session | null {
   const mistake = readMove(game.mistake, visible);
   if (hint === undefined || mistake === undefined) return null;
   if (hint) {
-    const { safe, mines } = inferCells(board.puzzle.size, visible, clueLimits[game.difficulty], board.lineClues);
+    const { safe, mines } = board.rule ? ruleMoves(board.puzzle.size, visible, board.lineClues, board.rule, board.puzzle.initial) : inferCells(board.puzzle.size, visible, clueLimits[game.difficulty], board.lineClues);
     if (!(hint.mode === "open" ? safe : mines).has(hint.cell)) return null;
   }
 
@@ -158,6 +189,7 @@ function decodeSession(value: unknown): Session | null {
   if (colorGame === undefined) return null;
   return {
     settings: {
+      mineRule, colorRules,
       size: settings.size,
       difficulty: settings.difficulty,
       mysteryCells: settings.mysteryCells,
@@ -215,6 +247,7 @@ export function saveGame({ settings, game, mode, colorGame }: Session): boolean 
       puzzle: {
         size: colorGame.puzzle.size,
         count: colorGame.puzzle.count,
+        rules: colorGame.puzzle.rules,
         solution: colorGame.puzzle.solution.join(""),
         initial: colorGame.puzzle.initial.map((mask) => mask.toString(16)).join(""),
         numbers: colorGame.puzzle.numbers.map((value, cell) => colorGame.puzzle.mystery[cell] ? "?" : value ?? ".").join(""),
@@ -224,6 +257,8 @@ export function saveGame({ settings, game, mode, colorGame }: Session): boolean 
     game: {
       size: game.puzzle.size,
       layout: game.layout,
+      rule: game.rule,
+      lines: game.rule ? game.lineClues.map(({ axis, index }) => ({ axis, index })) : undefined,
       difficulty: game.difficulty,
       lineMode: game.lineClues[0]?.mode ?? "none",
       ...game.orientation,

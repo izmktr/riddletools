@@ -1,14 +1,26 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNextColorBoard } from "./use-next-color-board";
+import { ruleMoves, type RuleBoard } from "./placement-generator";
+import { mineRuleNames, nextColorIndex, placements, ruleNames, type Placement } from "./placement";
 import ColorBoard from "./color-board";
+import { palette } from "./color-palette";
+import { HintGuide, reasonRing } from "./hint-guide";
+import { colorReasons, mineReasons } from "./hint-reasons";
 import { startColorGame, type ColorGame } from "./color-game";
-import { chooseColorPuzzle, colorModeLabels, colorModes } from "./color-puzzles";
+import { colorModeLabels, colorModes } from "./color-puzzles";
 import { lineCells, lineClueCountRange, lineClueLabels, lineModes, type LineClue } from "./line-clues";
 import { choosePuzzle, clueLimits, difficulties, difficultyLabels, getPuzzleLayouts, type Difficulty } from "./puzzles";
 import { loadGame, saveGame, type Game, type GameSettings, type Mode, type Move } from "./saved-game";
 import { boardSizes, decodePuzzle, inferCells, inferFromClue, inferUniqueLine, neighbors, revealSafeCells, type Deductions, type VisibleCell } from "./solver";
+
+function ruleHelp(rule: Placement, i: number, count: number) {
+  if (rule !== "horizontal") return placements[rule][1];
+  const target = palette[nextColorIndex(i, count)].name;
+  return `${palette[i].name}の左右どちらか一方、または両方に${target}が必要です。`;
+}
 
 const modes = [
   { value: "open", label: "開く" },
@@ -17,6 +29,11 @@ const modes = [
 
 function startGame(difficulty: Difficulty, board: ReturnType<typeof choosePuzzle>): Game {
   return { ...board, difficulty, visible: board.puzzle.initial, misses: 0, mistake: null, hints: 0, hint: null };
+}
+
+function deductions(game: Game, hint = false) {
+  if (game.rule) return ruleMoves(game.puzzle.size, game.visible, game.lineClues, game.rule, game.puzzle.initial);
+  return inferCells(game.puzzle.size, game.visible, hint ? clueLimits[game.difficulty] : undefined, game.lineClues);
 }
 
 function isCleared({ puzzle, visible }: Game): boolean {
@@ -45,7 +62,7 @@ function applyDeductions(game: Game, { safe, mines }: Deductions): Game {
 export default function MinesweeperPage() {
   const [settings, setSettings] = useState<GameSettings>({
     size: 4, difficulty: "easy", mysteryCells: false, lineMode: "none", hideCompletedClues: false, blankMysteryCells: false,
-    colorMode: "mine", colorless: false,
+    colorMode: "mine", colorless: false, mineRule: "none", colorRules: Array(4).fill("none"),
   });
   const { size, difficulty, mysteryCells, lineMode, hideCompletedClues, blankMysteryCells, colorMode, colorless } = settings;
   const [showRules, setShowRules] = useState(false);
@@ -56,6 +73,22 @@ export default function MinesweeperPage() {
   });
   const [mode, setMode] = useState<Mode>("open");
   const [colorGame, setColorGame] = useState<ColorGame | null>(null);
+  const startBoard = useCallback((board: RuleBoard) => {
+    if ("layout" in board) {
+      setGame(startGame(board.difficulty, board));
+      setMode("open");
+      setColorGame(null);
+    } else setColorGame(startColorGame(board, board.difficulty));
+    setShowRules(false);
+  }, []);
+  const { waiting, failed, takeNext } = useNextColorBoard(settings, colorGame?.puzzle, startBoard, game.puzzle);
+  const reasons = useMemo(() => colorGame ? colorReasons(colorGame) : mineReasons(game), [game, colorGame]);
+  const activeRules = colorGame ? colorGame.puzzle.rules : game.rule ? [game.rule] : undefined;
+  const selectedRules = colorMode === "mine" ? [settings.mineRule] : settings.colorRules.slice(0, colorMode);
+  function changeRule(index: number, rule: Placement) {
+    if (colorMode === "mine") updateSettings({ mineRule: rule });
+    else updateSettings({ colorRules: settings.colorRules.map((r, i) => i === index ? rule : r) });
+  }
   const [showHelp, setShowHelp] = useState(false);
   const [storage, setStorage] = useState<"loading" | "ready" | "invalid" | "unavailable">("loading");
 
@@ -85,23 +118,22 @@ export default function MinesweeperPage() {
   }
 
   function newGame() {
-    if (colorMode === "mine") {
+    if (colorMode === "mine" && settings.mineRule === "none") {
       const board = choosePuzzle(size, difficulty, game.layout, { mysteryCells, lineMode });
       setGame(startGame(difficulty, board));
       setMode("open");
       setColorGame(null);
+      setShowRules(false);
     } else {
-      const puzzle = chooseColorPuzzle(size, colorMode, difficulty, lineMode, colorless, false, colorGame?.puzzle);
-      setColorGame(startColorGame(puzzle, puzzle.difficulty));
+      takeNext();
     }
-    setShowRules(false);
   }
 
   function play(cell: number, action: Mode) {
     setGame((current) => {
       if (current.visible[cell] !== null || isCleared(current)) return current;
 
-      const { safe, mines } = inferCells(current.puzzle.size, current.visible, undefined, current.lineClues);
+      const { safe, mines } = deductions(current);
       if ((action === "open" ? safe : mines).has(cell)) {
         return applyMove(current, { cell, mode: action });
       }
@@ -129,7 +161,7 @@ export default function MinesweeperPage() {
       const hints = current.hints + 1;
       if (current.hint) return { ...applyMove(current, current.hint), hints };
 
-      const { safe, mines } = inferCells(current.puzzle.size, current.visible, clueLimits[current.difficulty], current.lineClues);
+      const { safe, mines } = deductions(current, true);
       const cell = current.visible.findIndex((_, index) => safe.has(index) || mines.has(index));
       if (cell === -1) throw new Error("No move found on an unfinished Minesweeper board");
       return { ...current, hints, hint: { cell, mode: safe.has(cell) ? "open" : "flag" }, mistake: null };
@@ -166,8 +198,8 @@ export default function MinesweeperPage() {
           <li>色付きのマスを押すと操作色を選び、無色のマスを押すと操作色で塗ります。操作色を除外するには右クリック（または Shift を押しながらクリック）します。</li>
           <li>理詰めで確定していない操作はミスになります。残り候補が1色になると自動で確定し、全マスの色が決まるとクリアです。</li>
           <li>行列の「数」は表示色の個数、「ブロック」は同色の連続した塊の数（1マスも1つ）、「最大長」は最長の塊の長さです。数字をダブルクリックすると、その行・列だけで色が一通りに決まる場合にまとめて塗ります。</li>
-          <li>簡単は手がかり2つ以下、普通は3つ以下で次の一手が見つかります。普通には3つ、難しいには4つ以上が必要な局面があります。盤面内と行・列の数字はそれぞれ手がかり1つです。</li>
-          <li>「ヒント」は1回目で対象マスを示し、2回目で色を塗るか除外します。表示と実行はそれぞれ1回と数えます。</li>
+          {activeRules ? <li>配置ルールを含めて推理します。簡単は候補の絞り込みだけで、普通と難しいでは仮定と矛盾の確認も使います。</li> : <li>簡単は手がかり2つ以下、普通は3つ以下で次の一手が見つかります。普通には3つ、難しいには4つ以上が必要な局面があります。盤面内と行・列の数字はそれぞれ手がかり1つです。</li>}
+          <li>「ヒント」は1回目で対象マスを黄色、手がかりを水色の枠で示し、2回目で色を塗るか除外します。表示と実行はそれぞれ1回と数えます。</li>
         </ul>
       ) : (
         <ul className="mb-4 p-4 pl-8 list-disc space-y-2 rounded border border-blue-200 bg-blue-50 text-sm text-slate-800">
@@ -175,10 +207,10 @@ export default function MinesweeperPage() {
           <li>安全と確定したマスだけを開けます。地雷と確定したマスには旗を立てられます（右クリックでも可）。</li>
           <li>開いた数字をダブルクリック（キーボードでは Enter）すると、その数字と周囲の旗だけで確定するマスをまとめて開くか、旗を立てます。</li>
           <li>行・列の数字をダブルクリックすると、その数字と同じ行・列の開封済みマスや旗だけで配置が一通りに決まる場合に、開封と旗立てをまとめて行います。</li>
-          <li>「ヒント」は1回目で次の一手のマスだけを示します。もう一度押すとそのマスを開くか、旗を立てます。表示と実行はそれぞれ1回と数えます。</li>
+          <li>「ヒント」は1回目で対象マスを黄色、手がかりを水色の枠で示します。もう一度押すとそのマスを開くか、旗を立てます。表示と実行はそれぞれ1回と数えます。</li>
           <li>確定していないマスや操作が合わないマスを選ぶと、盤面はそのままでミスが1回増えます。</li>
-          <li>簡単は数字2マス以下、普通は3マス以下で次の一手が見つかります。普通には3マス、難しいには4マス以上が必要な局面があります。</li>
-          <li>難易度とヒントでは、表示された行・列の数字もそれぞれ手がかり1つとして数えます。盤面全体の地雷の総数は使いません。</li>
+          {activeRules ? <li>配置ルールを含めて推理します。簡単は候補の絞り込みだけで、普通と難しいでは仮定と矛盾の確認も使います。</li> : <li>簡単は数字2マス以下、普通は3マス以下で次の一手が見つかります。普通には3マス、難しいには4マス以上が必要な局面があります。</li>}
+          {!activeRules && <li>難易度とヒントでは、表示された行・列の数字もそれぞれ手がかり1つとして数えます。盤面全体の地雷の総数は使いません。</li>}
         </ul>
       ))}
 
@@ -238,6 +270,26 @@ export default function MinesweeperPage() {
             {colorModes.map((option) => <option key={option} value={option}>{colorModeLabels[option]}</option>)}
           </select>
         </label>
+        <fieldset className="mt-3 space-y-2 border-t border-slate-300 pt-2">
+          <legend className="pr-2 font-medium">配置ルール</legend>
+          {selectedRules.map((rule, i) => {
+            const name = colorMode === "mine" ? "地雷" : palette[i].name;
+            return (
+              <div key={i} className="flex items-center gap-2">
+                <label className="flex shrink-0 items-center gap-1">
+                  <span className={colorMode === "mine" ? "font-medium" : `rounded px-1 font-medium ${palette[i].background}`}>{name}</span>
+                  <select aria-label={`${name}の配置ルール`} aria-describedby={`rule-help-${i}`} value={rule}
+                    className="h-10 rounded border border-slate-400 bg-white px-1 text-slate-900"
+                    onChange={e => changeRule(i, e.currentTarget.value as Placement)}>
+                    {(colorMode === "mine" ? mineRuleNames : ruleNames).map(r => <option key={r} value={r}>{placements[r][0]}</option>)}
+                  </select>
+                </label>
+                <p className="text-xs leading-5" id={`rule-help-${i}`}>{ruleHelp(rule, i, selectedRules.length)}</p>
+              </div>
+            );
+          })}
+          <p className="text-xs">「新しい盤面」で適用します。組み合わせによっては生成できない場合があります。</p>
+        </fieldset>
         {colorMode !== "mine" && (
           <div className="mt-3">
             <label className="flex items-center gap-2 font-medium">
@@ -279,8 +331,8 @@ export default function MinesweeperPage() {
         </p>
       </div>
       <div className="mb-4 flex flex-wrap gap-2">
-        <button type="button" className="h-10 px-4 rounded bg-blue-600 text-white text-sm hover:bg-blue-700" onClick={newGame}>
-          新しい盤面
+        <button type="button" className="h-10 px-4 rounded bg-blue-600 text-white text-sm hover:bg-blue-700" onClick={newGame} disabled={waiting} aria-busy={waiting}>
+          {waiting ? "盤面を生成中…" : "新しい盤面"}
         </button>
         <button
           type="button"
@@ -292,6 +344,20 @@ export default function MinesweeperPage() {
           オプション
         </button>
       </div>
+      {failed && <p role="alert" className="mb-3 text-sm text-red-700 dark:text-red-400">
+        盤面の生成に失敗しました。もう一度試すか、配置ルールを変更してください。現在の盤面はそのまま遊べます。
+      </p>}
+      {activeRules && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-sm" aria-label="プレイ中の配置ルール">
+          <span>この盤面</span>
+          {activeRules.map((rule, i) => rule !== "none" && (
+            <details key={i} className={`rounded px-2 py-1 ${reasons?.rules.includes(i) ? reasonRing : ""} ${colorGame ? palette[i].background : "bg-slate-100 text-slate-900"}`}>
+              <summary className="cursor-pointer">{colorGame ? palette[i].name : "地雷"}・{placements[rule][0]}</summary>
+              <p className="mt-1">{ruleHelp(rule, i, activeRules.length)}</p>
+            </details>
+          ))}
+        </div>
+      )}
       <div id="minesweeper-options" hidden={!showOptions} className="mb-4 rounded border border-slate-300 p-3 text-sm">
         <label className="flex items-center gap-2 font-medium">
           <input
@@ -319,7 +385,7 @@ export default function MinesweeperPage() {
         )}
       </div>
 
-      {colorGame ? <ColorBoard game={colorGame} setGame={setColorGame} hideCompletedClues={hideCompletedClues} /> : <>
+      {colorGame ? <ColorBoard game={colorGame} reasons={reasons} setGame={setColorGame} hideCompletedClues={hideCompletedClues} /> : <>
       <div role="group" aria-label="操作モード" className="flex flex-wrap gap-2 mb-3">
         {modes.map(({ value, label }) => (
           <button
@@ -350,13 +416,14 @@ export default function MinesweeperPage() {
       >
         ヒント
       </button>
+      {reasons && <HintGuide game={game} reasons={reasons} />}
       <div
         role="group"
         aria-label="マインスイーパーの盤面"
         className="grid gap-1 max-w-[26rem] p-1 rounded bg-slate-200 dark:bg-slate-700"
         style={{ gridTemplateColumns: `${activeLineMode ? "minmax(1.75rem, 0.65fr) " : ""}repeat(${game.puzzle.size}, minmax(0, 1fr))` }}
       >
-        {game.lineClues.map((clue) => {
+        {game.lineClues.map((clue, index) => {
           const row = clue.axis === "row";
           const hideValue = hideCompletedClues && (cleared
             || lineCells(game.puzzle.size, clue).every((cell) => game.visible[cell] !== null));
@@ -366,7 +433,7 @@ export default function MinesweeperPage() {
               type="button"
               disabled={cleared || hideValue}
               aria-label={`${clue.index + 1}${row ? "行" : "列"}の${lineClueLabels[clue.mode]}: ${hideValue ? "確定済み" : clue.value}`}
-              className="min-h-7 rounded bg-teal-100 text-sm font-bold text-teal-900 hover:bg-teal-200 focus-visible:outline-2 focus-visible:outline-teal-700"
+              className={`min-h-7 rounded bg-teal-100 text-sm font-bold text-teal-900 hover:bg-teal-200 focus-visible:outline-2 focus-visible:outline-teal-700 ${reasons?.lines.includes(index) ? reasonRing : ""}`}
               style={{ gridColumn: row ? 1 : clue.index + 2, gridRow: row ? clue.index + 2 : 1 }}
               onClick={(event) => { if (event.detail === 0) applyLineClue(clue); }}
               onDoubleClick={() => applyLineClue(clue)}
@@ -396,6 +463,8 @@ export default function MinesweeperPage() {
               style={activeLineMode ? { gridColumn: col + 1, gridRow: row + 1 } : undefined}
               aria-label={`${row}行${col}列: ${label}${hinted ? "（ヒント）" : ""}`}
               className={`aspect-square rounded border text-sm sm:text-lg font-bold focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                reasons?.numbers.includes(index) || reasons?.marks.includes(index) ? reasonRing : ""
+              } ${
                 hinted ? "border-amber-700 bg-amber-200 ring-2 ring-inset ring-amber-600 hover:bg-amber-300"
                   : missed ? "border-red-600 bg-red-100 hover:bg-red-200"
                   : covered ? "border-slate-400 bg-slate-300 hover:bg-slate-400"

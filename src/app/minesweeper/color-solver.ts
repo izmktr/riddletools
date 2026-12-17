@@ -32,7 +32,7 @@ export function colorLineValue(line: Omit<Extract<ColorLine, { mode: "count" }>,
   return line.mode === "blocks" ? blocks : longest;
 }
 
-type Constraint = {
+export type Constraint = {
   cells: number[];
   narrow: (masks: readonly number[]) => number[];
 };
@@ -50,7 +50,7 @@ function countSupport(masks: readonly number[], bit: number, target: number): nu
   return [...masks];
 }
 
-function numberConstraint(size: BoardSize, cell: number, value: number): Constraint {
+export function numberConstraint(size: BoardSize, cell: number, value: number): Constraint {
   return {
     cells: [cell, ...neighbors(size, cell)],
     narrow: ([center, ...adjacent]) => {
@@ -69,40 +69,41 @@ function numberConstraint(size: BoardSize, cell: number, value: number): Constra
   };
 }
 
-function lineConstraint(size: BoardSize, line: ColorLine): Constraint {
+export function lineConstraint(size: BoardSize, line: ColorLine): Constraint {
   const cells = lineCells(size, line);
   return {
     cells,
     narrow(masks) {
       if (line.mode === "count") return countSupport(masks, colorBit(line.color), line.value) ?? masks.map(() => 0);
       const support = masks.map(() => 0);
-      const sequence: Color[] = [];
-      function visit(index: number, blocks: number, run: number, longest: number): void {
-        if (index === cells.length) {
-          if ((line.mode === "blocks" ? blocks : longest) === line.value) {
-            sequence.forEach((color, offset) => { support[offset] |= colorBit(color); });
-          }
-          return;
-        }
+      // Prefixes with the same last color and run statistics have the same
+      // completions. Record support only on paths that can reach the target.
+      const memo = new Map<number, boolean>();
+      function visit(index: number, previous: number, run: number, value: number): boolean {
+        if (index === cells.length) return value === line.value;
+        const key = ((index * 5 + previous) * 9 + run) * 9 + value;
+        const cached = memo.get(key);
+        if (cached !== undefined) return cached;
+        let possible = false;
         for (const color of colors) {
-          if (!(masks[index] & colorBit(color))) continue;
-          const begins = color !== sequence[index - 1];
-          const nextBlocks = blocks + Number(begins);
-          const nextRun = begins ? 1 : run + 1;
-          const nextLongest = Math.max(longest, nextRun);
-          if (line.mode === "blocks" ? nextBlocks > line.value : nextLongest > line.value) continue;
-          sequence[index] = color;
-          visit(index + 1, nextBlocks, nextRun, nextLongest);
-          if (support.every((mask, offset) => mask === masks[offset])) return;
+          const bit = colorBit(color);
+          if (!(masks[index] & bit)) continue;
+          const nextRun = line.mode === "blocks" ? 0 : color === previous ? run + 1 : 1;
+          const next = line.mode === "blocks" ? value + Number(color !== previous) : Math.max(value, nextRun);
+          if (next > line.value || !visit(index + 1, color, nextRun, next)) continue;
+          possible = true;
+          support[index] |= bit;
         }
+        memo.set(key, possible);
+        return possible;
       }
-      visit(0, 0, 0, 0);
+      visit(0, colors.length, 0, 0);
       return support;
     },
   };
 }
 
-function propagate(domains: number[], constraints: readonly Constraint[]): boolean {
+export function propagate(domains: number[], constraints: readonly Constraint[]): boolean {
   let changed: boolean;
   do {
     changed = false;
@@ -121,7 +122,8 @@ function propagate(domains: number[], constraints: readonly Constraint[]): boole
   return true;
 }
 
-function findModel(cells: readonly number[], constraints: readonly Constraint[], domains: number[], preferred?: readonly Color[]): number[] | undefined {
+export function findModel(cells: readonly number[], constraints: readonly Constraint[], domains: number[], preferred?: readonly Color[], budget?: { nodes: number }): number[] | undefined {
+  if (budget && --budget.nodes < 0) return;
   if (!propagate(domains, constraints)) return;
   let cell: number | undefined;
   let smallest = Infinity;
@@ -141,7 +143,7 @@ function findModel(cells: readonly number[], constraints: readonly Constraint[],
     if (!(mask & bit)) return;
     const next = [...domains];
     next[index] = bit;
-    return findModel(cells, constraints, next, preferred);
+    return findModel(cells, constraints, next, preferred, budget);
   }
   const first = preferred ? colorBit(preferred[cell]) : 0;
   if (first) {
@@ -156,6 +158,30 @@ function findModel(cells: readonly number[], constraints: readonly Constraint[],
   }
 }
 
+// Generation only. A witness proves that a cell can change when some clues
+// are omitted. A search cut short never counts as evidence of uniqueness.
+export function alternateCells(
+  size: BoardSize, initial: readonly number[], numbers: readonly (number | null)[],
+  lines: readonly ColorLine[], solution: readonly Color[], minimum: number, extra: readonly Constraint[] = [],
+) {
+  const constraints = [...clueGroups(size, initial, numbers, lines)].flat().concat(extra);
+  const domains = [...initial];
+  const found = new Set<number>();
+  if (!propagate(domains, constraints)) return found;
+  const cells = domains.flatMap((mask, i) => knownColor(mask) === undefined ? [i] : []);
+  for (const cell of cells) {
+    if (found.has(cell)) continue;
+    const trial = [...domains];
+    trial[cell] &= ~colorBit(solution[cell]);
+    const alternative = findModel(cells, constraints, trial, solution, { nodes: 96 });
+    if (!alternative) continue;
+    for (const i of cells) if (alternative[i] !== colorBit(solution[i])) found.add(i);
+    if (found.size >= minimum && (minimum === 1 || (new Set([...found].map(i => i % size)).size >= 3
+      && new Set([...found].map(i => Math.floor(i / size))).size >= 3))) break;
+  }
+  return found;
+}
+
 function deduceGroup(initial: readonly number[], constraints: readonly Constraint[], result: number[]) {
   // Each projection is exact for one clue; combinations may need a search to rule out a color.
   if (constraints.length === 1) {
@@ -168,6 +194,33 @@ function deduceGroup(initial: readonly number[], constraints: readonly Constrain
   if (!propagate(domains, constraints)) throw new Error("Inconsistent color clues");
   for (const cell of cells) result[cell] &= domains[cell];
   if (cells.every((cell) => knownColor(domains[cell]) !== undefined)) return;
+  if (constraints.length === 2) {
+    // With at most one shared unknown, propagation is exact. For a line
+    // crossing a number, branch only on the overlap, not the whole line.
+    const shared = constraints[0].cells.filter(i => constraints[1].cells.includes(i) && knownColor(domains[i]) === undefined);
+    if (shared.length <= 1) return;
+    if (shared.length <= 3) {
+      const support = domains.map(() => 0);
+      function visit(index: number) {
+        if (index === shared.length - 1) {
+          const trial = [...domains];
+          if (propagate(trial, constraints)) for (const i of cells) support[i] |= trial[i];
+          return;
+        }
+        const cell = shared[index];
+        const mask = domains[cell];
+        for (const color of colors) {
+          if (!(mask & colorBit(color))) continue;
+          domains[cell] = colorBit(color);
+          visit(index + 1);
+        }
+        domains[cell] = mask;
+      }
+      visit(0);
+      for (const i of cells) result[i] &= support[i];
+      return;
+    }
+  }
   const support = findModel(cells, constraints, [...domains]);
   if (!support) throw new Error("Inconsistent color clues");
   for (const cell of cells) {
@@ -229,11 +282,11 @@ function* clueGroups(
 
 // Long line clues can connect most of a large board into one search.
 // Resolve cheap local consequences before branching across that component.
-export function reduceLocalClues(size: BoardSize, domains: readonly number[], numbers: readonly (number | null)[], max: 2 | 3 = 3) {
-  if (size < 6 || numbers.filter(value => value !== null).length < 2) return domains;
+export function reduceLocalClues(size: BoardSize, domains: readonly number[], numbers: readonly (number | null)[], max: 2 | 3 = 3, lines: readonly ColorLine[] = []) {
+  if (size < 6 || numbers.filter(value => value !== null).length + lines.length < 2) return domains;
   let current = domains;
   for (let limit: 1 | 2 | 3 = 1; ; ) {
-    const next = inferColors(size, current, numbers, [], limit, limit !== 1);
+    const next = inferColors(size, current, numbers, lines, limit, limit !== 1);
     if (next.some((mask, i) => mask !== current[i])) {
       current = next;
       limit = 1;
@@ -253,7 +306,7 @@ export function inferColors(
   maxClues?: 1 | 2 | 3,
   firstDeduction = false,
 ): number[] {
-  if (maxClues === undefined) domains = reduceLocalClues(size, domains, numbers);
+  if (maxClues === undefined) domains = reduceLocalClues(size, domains, numbers, lines.length ? 2 : 3, lines);
   const result = [...domains];
   for (const group of clueGroups(size, domains, numbers, lines, maxClues)) {
     deduceGroup(domains, group, result);
@@ -266,7 +319,7 @@ export function inferColors(
 export function isUniqueColoring(
   size: BoardSize, domains: readonly number[], numbers: readonly (number | null)[], lines: readonly ColorLine[], solution: readonly Color[],
 ): boolean {
-  domains = reduceLocalClues(size, domains, numbers);
+  domains = reduceLocalClues(size, domains, numbers, lines.length ? 2 : 3, lines);
   const unresolved = new Set(domains.flatMap((mask, cell) => knownColor(mask) === undefined ? [cell] : []));
   for (const group of clueGroups(size, domains, numbers, lines)) {
     const cells = [...new Set(group.flatMap((clue) => clue.cells))].filter((cell) => unresolved.has(cell));

@@ -1,8 +1,7 @@
-import { buildCore, expand } from "./color-generator";
-import { overlapSeeds } from "./color-layouts";
+import { asDraft } from "./color-generator";
 import { playColor, requestColorHint, startColorGame } from "./color-game";
-import { chooseColorPuzzle, matchesColorDifficulty, solveColors, type ColorPuzzle } from "./color-puzzles";
-import { colorBit, colorCounts, colorLineValue, colors, inferColors, knownColor, type Color } from "./color-solver";
+import { boardDistance, chooseColorPuzzle, lineImpact, matchesColorDifficulty, solveColors, type ColorPuzzle } from "./color-puzzles";
+import { colorBit, colorCounts, colorLineValue, inferColors, knownColor, type Color } from "./color-solver";
 import { lineModes } from "./line-clues";
 import { clueLimits, difficulties } from "./puzzles";
 import { boardSizes, neighbors } from "./solver";
@@ -36,6 +35,7 @@ test.each(configurations)(
       if (mode === "none") {
         expect(lines).toHaveLength(0);
       } else {
+        expect(lineImpact(puzzle)).toBeGreaterThanOrEqual(size);
         const [min, max] = lineBounds[size];
         for (const axis of ["row", "column"]) {
           const indices = lines.filter((clue) => clue.axis === axis).map((clue) => clue.index);
@@ -126,18 +126,11 @@ test("同じ生成条件が連続しても色の配置は直前と異なる", ()
   }
 });
 
-test("難しい候補がないときは普通の候補を残し、難易度を実際の解法に合わせる", () => {
-  const random = jest.spyOn(Math, "random").mockReturnValue(0.31);
-  try {
-    const puzzle = chooseColorPuzzle(5, 4, "hard", "none", false, false);
-    expect(puzzle.difficulty).toBe("normal");
-    expect(solveColors(puzzle, 2)).toBe(false);
-    expect(solveColors(puzzle, 3)).toBe(true);
-    random.mockReturnValue(0.73);
-    expect(chooseColorPuzzle(5, 4, "hard", "none", false, false).difficulty).toBe("hard");
-  } finally {
-    random.mockRestore();
-  }
+test("探索の予算が尽きても一意に解ける難易度で返す", () => {
+  const puzzle = chooseColorPuzzle(5, 4, "hard", "longest", true, false, undefined, 0);
+  expect(puzzle.difficulty).toBe("easy");
+  expect(matchesColorDifficulty(puzzle, puzzle.difficulty)).toBe(true);
+  expect(lineImpact(puzzle)).toBeGreaterThanOrEqual(puzzle.size);
 });
 
 test("向きと配色を固定しても、ヒントの位置が変わる", () => {
@@ -151,20 +144,6 @@ test("向きと配色を固定しても、ヒントの位置が変わる", () =>
     expect(layouts.size).toBeGreaterThan(1);
   } finally {
     random.mockRestore();
-  }
-});
-
-test("外側だけで解け、単独の数字だけでは解けない配置を使う", () => {
-  for (const size of [6, 7, 8] as const) for (const count of colorCounts) {
-    const core = buildCore(count, false, 1);
-    for (const seed of overlapSeeds[size][count]) {
-      const board = expand(core, size, seed, colors);
-      const inside = (cell: number) => cell % size < 4 && Math.floor(cell / size) < 4;
-      const initial = board.initial.map((mask, i) => inside(i) ? colorBit(board.solution[i]) : mask);
-      const numbers = board.numbers.map((value, i) => inside(i) ? null : value);
-      expect(solveColors({ ...board, initial, numbers }, 3)).toBe(true);
-      expect(afterSingles({ ...board, initial, numbers }).some(mask => knownColor(mask) === undefined)).toBe(true);
-    }
   }
 });
 
@@ -192,6 +171,30 @@ test.each(lineModes)("8×8・4色・難しいでは単独ヒントを使い切�
       expect(Math.min(...remaining)).toBeGreaterThanOrEqual(3);
       expect(remaining.reduce((a, b) => a + b)).toBeGreaterThanOrEqual(28);
     }
+  } finally {
+    random.mockRestore();
+  }
+});
+
+test("回転、反転、色名だけの変化は新しい配置として扱わない", () => {
+  const puzzle = chooseColorPuzzle(4, 3, "easy", "none", false, false);
+  const draft = asDraft(puzzle);
+  const other = asDraft(puzzle);
+  other.marks.reverse();
+  other.solution = other.solution.reverse().map(color => ((color + 1) % 3) as Color);
+  expect(boardDistance(4, draft, other)).toBe(0);
+  other.marks[0] = other.marks[0] === "blank" ? "number" : "blank";
+  expect(boardDistance(4, draft, other)).toBeGreaterThan(0);
+});
+
+test("大きな盤面も直前の問題からヒントと正解の配置を変えながら探索する", () => {
+  const random = jest.spyOn(Math, "random").mockReturnValue(0.31);
+  try {
+    const previous = chooseColorPuzzle(8, 4, "hard", "longest", false, false);
+    const next = chooseColorPuzzle(8, 4, "hard", "longest", false, false, previous, 64);
+    expect(boardDistance(8, asDraft(previous), asDraft(next))).toBeGreaterThan(0);
+    expect(matchesColorDifficulty(next, "hard")).toBe(true);
+    expect(lineImpact(next)).toBeGreaterThanOrEqual(13);
   } finally {
     random.mockRestore();
   }
