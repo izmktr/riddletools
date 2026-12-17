@@ -575,6 +575,38 @@ test("行と列の指定色がそろったらダブルクリックで残りに×
   expect(screen.getByText("ミス: 0回")).toBeVisible();
 });
 
+test("最大長の両端にだけ×を付け、複数の塊や行と列で重なる除外から色を確定する", () => {
+  render(<MinesweeperPage />);
+  fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
+  fireEvent.change(screen.getByLabelText("盤面サイズ"), { target: { value: "6" } });
+  fireEvent.change(screen.getByLabelText("カラーモード"), { target: { value: "3" } });
+  const worker = { postMessage: jest.fn(), terminate: jest.fn() } as unknown as Worker;
+  jest.mocked(createColorWorker).mockReturnValueOnce(worker);
+  fireEvent.change(screen.getByLabelText("行列"), { target: { value: "longest" } });
+  const initial = Array(36).fill(7);
+  initial[1] = initial[2] = initial[24] = 1;
+  initial[4] = initial[5] = 2;
+  initial[6] = initial[12] = 4;
+  const data = {
+    size: 6, count: 3, difficulty: "easy", initial, numbers: Array(36).fill(null),
+    mystery: Array(36).fill(false),
+    solution: initial.map((mask, i) => mask === 7 ? (i === 3 ? 2 : 1) : Math.log2(mask)),
+    lines: ["row", "column"].map(axis => ({ axis, index: 0, mode: "longest", value: 2 })),
+  };
+  act(() => worker.onmessage!(new MessageEvent("message", { data })));
+  fireEvent.click(screen.getByRole("button", { name: "新しい盤面" }));
+  const get = (name: string) => screen.getByRole("button", { name });
+  fireEvent.doubleClick(get("1行の最大長: 2"));
+  expect(get("1行1列: 無色、赤×")).toBeVisible();
+  expect(get("1行4列: 緑")).toBeVisible();
+  expect(get("1行6列: 青")).toBeVisible();
+  fireEvent.doubleClick(get("1列の最大長: 2"));
+  expect(get("1行1列: 青")).toBeVisible();
+  expect(get("4行1列: 無色、緑×")).toBeVisible();
+  expect(get("6行1列: 無色")).toBeVisible();
+  expect(screen.getByText("ミス: 0回")).toBeVisible();
+});
+
 test("0個の列は最初から指定色を除外できる", () => {
   render(<MinesweeperPage />);
   fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));

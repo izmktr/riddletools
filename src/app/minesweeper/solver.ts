@@ -163,7 +163,12 @@ export function inferFromClue(size: BoardSize, visible: readonly VisibleCell[], 
 export function inferUniqueLine(size: BoardSize, visible: readonly VisibleCell[], line: LineClue): Deductions {
   const result: Deductions = { safe: new Set(), mines: new Set() };
   const clue = getLinePatterns(size, visible, line);
-  if (clue?.patterns.length === 1) recordForcedCells([clue], result);
+  if (clue?.patterns.length === 1) {
+    recordForcedCells([clue], result);
+  } else if (line.mode === "longest") {
+    const ends = longestRunEnds(lineCells(size, line), line.value, cell => visible[cell] === "mine" ? "mine" : undefined);
+    for (const { cell } of ends) if (visible[cell] === null) result.safe.add(cell);
+  }
   return result;
 }
 
@@ -224,5 +229,5 @@ export function inferCells(
   }
   return result;
 }
-import { getLinePatterns, type LineClue } from "./line-clues";
+import { getLinePatterns, lineCells, longestRunEnds, type LineClue } from "./line-clues";
 

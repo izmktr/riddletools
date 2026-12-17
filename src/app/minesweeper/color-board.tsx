@@ -4,7 +4,7 @@ import type { Dispatch, SetStateAction } from "react";
 import { colorCleared, playColor, requestColorHint, updateColors, type ColorGame } from "./color-game";
 import { colorBit, colors, inferColors, knownColor, type Color, type ColorLine } from "./color-solver";
 import { LineClueValue } from "./line-clue-value";
-import { lineCells, lineClueLabels } from "./line-clues";
+import { lineCells, lineClueLabels, longestRunEnds } from "./line-clues";
 import { difficultyLabels } from "./puzzles";
 import { neighbors } from "./solver";
 
@@ -62,8 +62,13 @@ export default function ColorBoard({ game, reasons, setGame, hideCompletedClues 
       const cells = lineCells(size, clue);
       const countMet = clue.mode === "count"
         && cells.filter(cell => current.domains[cell] === colorBit(clue.color)).length === clue.value;
-      return countMet || cells.every(cell => knownColor(next[cell]) !== undefined)
-        ? updateColors(current, next) : current;
+      if (countMet || cells.every(cell => knownColor(next[cell]) !== undefined)) return updateColors(current, next);
+      if (clue.mode !== "longest") return current;
+
+      const domains = [...current.domains];
+      const ends = longestRunEnds(cells, clue.value, cell => knownColor(current.domains[cell]));
+      for (const { cell, value } of ends) domains[cell] &= ~colorBit(value);
+      return updateColors(current, domains);
     });
   }
 

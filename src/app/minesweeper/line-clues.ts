@@ -25,6 +25,25 @@ export function lineCells(size: BoardSize, { axis, index }: Pick<LineClue, "axis
   return Array.from({ length: size }, (_, offset) => axis === "row" ? index * size + offset : offset * size + index);
 }
 
+// Scan only the confirmed cells from before the click. Two runs may
+// contribute different exclusions to the same intervening cell.
+export function longestRunEnds<T>(cells: number[], length: number, known: (cell: number) => T | undefined) {
+  const ends: { cell: number; value: T }[] = [];
+  for (let start = 0; start < cells.length;) {
+    const value = known(cells[start]);
+    let end = start + 1;
+    if (value !== undefined) {
+      while (end < cells.length && known(cells[end]) === value) end++;
+      if (end - start === length) {
+        if (start > 0) ends.push({ cell: cells[start - 1], value });
+        if (end < cells.length) ends.push({ cell: cells[end], value });
+      }
+    }
+    start = end;
+  }
+  return ends;
+}
+
 function lineValue(size: BoardSize, mask: number, mode: LineClue["mode"]): number {
   let mines = 0;
   let blocks = 0;

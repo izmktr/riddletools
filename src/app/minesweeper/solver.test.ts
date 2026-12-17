@@ -142,7 +142,16 @@ test.each(["count", "blocks", "longest"] as const)("行列の%sと盤面の数�
   expect(inferCells(4, puzzle.initial, 2, [row]).mines).toEqual(new Set([0]));
 });
 
-test("最大長の行を一括操作できるのは、その行の配置が一通りに絞れたときだけ", () => {
+test("最大長に達した旗の両側は残りの配置が未確定でも開ける", () => {
+  const visible = Array(36).fill(null);
+  visible[7] = visible[13] = "mine";
+  const column = { axis: "column", index: 1, mode: "longest", value: 2 } as const;
+  expect(inferUniqueLine(6, visible, column)).toEqual({ safe: new Set([1, 19]), mines: new Set() });
+  visible[1] = 1;
+  expect(inferUniqueLine(6, visible, column).safe).toEqual(new Set([19]));
+});
+
+test("最大長に達する前でも配置が一通りに絞れたら行全体を一括操作できる", () => {
   const puzzle = decodePuzzle(4, ["**.o", "....", "....", "...."].join(""));
   const row = makeLineClue(puzzle, "longest", "row", 0);
   expect(inferUniqueLine(4, puzzle.initial, row)).toEqual({ safe: new Set(), mines: new Set() });
