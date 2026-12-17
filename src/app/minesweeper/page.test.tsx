@@ -8,7 +8,7 @@ jest.mock("./color-worker-client", () => ({
 
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import MinesweeperPage from "./page";
-import { gameCookieName } from "./saved-game";
+import { gameCookieName, gameStorageKey } from "./saved-game";
 
 const cookiePath = `${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/minesweeper`;
 
@@ -17,6 +17,7 @@ beforeAll(() => {
 });
 
 afterEach(() => {
+  window.localStorage.removeItem(gameStorageKey);
   document.cookie = `${gameCookieName}=; Path=${cookiePath}; Max-Age=0`;
 });
 
@@ -361,12 +362,81 @@ test.each(["%ZZ", encodeURIComponent(JSON.stringify({ version: 1, mode: "open", 
   },
 );
 
-test("Cookieへの書き込みが拒否されても遊べる", () => {
-  const cookie = jest.spyOn(document, "cookie", "set").mockImplementation(() => {});
+function putLegacySave() {
+  // Version 1 predates color mode and the placement settings.
+  const legacy = {
+    version: 1, mode: "open",
+    settings: { size: 6, difficulty: "normal", lineMode: "none", mysteryCells: false },
+    game: {
+      size: 4, layout: "o.*o..o***..o...", difficulty: "easy", lineMode: "none",
+      rotations: 0, flip: false, progress: "oo.o..o.....o...", misses: 2, hints: 0, mistake: null, hint: null,
+    },
+  };
+  document.cookie = `${gameCookieName}=${encodeURIComponent(JSON.stringify(legacy))}; Path=${cookiePath}`;
+}
+
+test("破損したlocalStorageを旧Cookieから復元し、次回は古いCookieより新しい進捗を優先する", () => {
+  localStorage.setItem(gameStorageKey, "{");
+  putLegacySave();
+  const { unmount } = render(<MinesweeperPage />);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByLabelText("盤面サイズ")).toHaveValue("6");
+  expect(screen.getByRole("button", { name: "1行2列: 1" })).toBeVisible();
+  expect(screen.getByText("ミス: 2回")).toBeVisible();
+  expect(document.cookie).not.toContain(`${gameCookieName}=`);
+  fireEvent.change(screen.getByLabelText("盤面サイズ"), { target: { value: "7" } });
+  unmount();
+  putLegacySave();
+  render(<MinesweeperPage />);
+  expect(screen.getByLabelText("盤面サイズ")).toHaveValue("7");
+});
+
+test.each(["quota", "ignored"])("移行の書き込み失敗時はCookieを残し、次の操作で再試行する (%s)", reason => {
+  putLegacySave();
+  const write = jest.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+    if (reason === "quota") throw new DOMException("full", "QuotaExceededError");
+  });
+  try {
+    render(<MinesweeperPage />);
+    expect(screen.getByText("ミス: 2回")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("盤面や設定を保存できません");
+    expect(document.cookie).toContain(`${gameCookieName}=`);
+    fireEvent.change(screen.getByLabelText("盤面サイズ"), { target: { value: "7" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(JSON.parse(localStorage.getItem(gameStorageKey)!).settings.size).toBe(7);
+    expect(document.cookie).not.toContain(`${gameCookieName}=`);
+  } finally {
+    write.mockRestore();
+  }
+});
+
+test("localStorageの読み込みを拒否されてもCookieの盤面を残して遊べる", () => {
+  putLegacySave();
+  const read = jest.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+    throw new DOMException("blocked", "SecurityError");
+  });
   try {
     render(<MinesweeperPage />);
     expect(screen.getByRole("alert")).toHaveTextContent("盤面や設定を保存できません");
+    expect(screen.getByText("ミス: 2回")).toBeVisible();
+    fireEvent.click(coveredCell(4, 4));
+    expect(screen.getByText("ミス: 3回")).toBeVisible();
+    expect(document.cookie).toContain(`${gameCookieName}=`);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+test("Cookieが拒否されてもlocalStorageで進捗を保存できる", () => {
+  const cookie = jest.spyOn(document, "cookie", "get").mockImplementation(() => {
+    throw new DOMException("blocked", "SecurityError");
+  });
+  try {
+    const { unmount } = render(<MinesweeperPage />);
+    expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(coveredCell(1, 2));
+    unmount();
+    render(<MinesweeperPage />);
     expect(screen.getByRole("button", { name: "1行2列: 1" })).toBeVisible();
   } finally {
     cookie.mockRestore();
@@ -448,7 +518,7 @@ test("色付き行列をダブルクリックするとその行列だけで決�
   expect(screen.getByRole("button", { name: "2行1列: 無色" })).toBeVisible();
 });
 
-test("8×8のカラーモードの進捗、保留中のヒント、次の盤面の設定をCookieから復元する", () => {
+test("8×8のカラーモードの進捗、保留中のヒント、次の盤面の設定をCookieからlocalStorageに移行する", () => {
   const { unmount } = render(<MinesweeperPage />);
   fireEvent.change(screen.getByLabelText("盤面サイズ"), { target: { value: "8" } });
   fireEvent.change(screen.getByLabelText("難易度"), { target: { value: "hard" } });
@@ -477,11 +547,15 @@ test("8×8のカラーモードの進捗、保留中のヒント、次の盤面�
   expect(labels.map((label) => label?.replace(/、ヒント$/, ""))).toEqual(beforeHint);
   fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
   fireEvent.change(screen.getByLabelText("カラーモード"), { target: { value: "mine" } });
-  expect(document.cookie).toContain(`${gameCookieName}=`);
-  expect(document.cookie.length).toBeLessThan(4096);
+  expect(document.cookie).not.toContain(`${gameCookieName}=`);
   unmount();
+  const oldSave = localStorage.getItem(gameStorageKey)!;
+  document.cookie = `${gameCookieName}=${encodeURIComponent(oldSave)}; Path=${cookiePath}`;
+  localStorage.removeItem(gameStorageKey);
 
   render(<MinesweeperPage />);
+  expect(document.cookie).not.toContain(`${gameCookieName}=`);
+  expect(localStorage.getItem(gameStorageKey)).not.toBeNull();
   expect(boardLabels()).toEqual(labels);
   expect(screen.getByLabelText("ヒントの根拠").textContent).toBe(reasons);
   expect(screen.getByText("8×8・難しい・4色")).toBeVisible();

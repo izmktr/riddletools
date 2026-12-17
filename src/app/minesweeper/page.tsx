@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNextColorBoard } from "./use-next-color-board";
 import { ruleMoves, type RuleRequest } from "./placement-generator";
 import { randomLevels, ruleRanges, type StartBoard } from "./random-start";
@@ -100,11 +100,14 @@ export default function MinesweeperPage() {
     else updateSettings({ colorRules: settings.colorRules.map((r, i) => i === index ? rule : r) });
   }
   const [showHelp, setShowHelp] = useState(false);
+  const legacyCookie = useRef<string | undefined>(undefined);
+  const [saveFailed, setSaveFailed] = useState(false);
   const [storage, setStorage] = useState<"loading" | "ready" | "invalid" | "unavailable">("loading");
 
   useEffect(() => {
     const saved = loadGame();
-    if (saved.status === "saved") {
+    legacyCookie.current = saved.status === "saved" ? saved.legacyCookie : undefined;
+    if ("session" in saved && saved.session) {
       setSettings(saved.session.settings);
       setGame(saved.session.game);
       setMode(saved.session.mode);
@@ -114,9 +117,10 @@ export default function MinesweeperPage() {
   }, []);
 
   useEffect(() => {
-    if (storage !== "loading" && storage !== "unavailable" && !saveGame({ settings, game, mode, colorGame })) {
-      setStorage("unavailable");
-    }
+    if (storage === "loading" || storage === "unavailable") return;
+    const saved = saveGame({ settings, game, mode, colorGame }, legacyCookie.current);
+    if (saved) legacyCookie.current = undefined;
+    setSaveFailed(!saved);
   }, [storage, settings, game, mode, colorGame]);
 
   const cleared = isCleared(game);
@@ -187,10 +191,11 @@ export default function MinesweeperPage() {
         </Link>
       </div>
       <h1 className="text-2xl font-bold mb-4">マインスイーパー</h1>
-      {(storage === "invalid" || storage === "unavailable") && (
+      {(storage === "invalid" || storage === "unavailable" || saveFailed) && (
         <p role="alert" className="mb-4 text-sm text-red-700 dark:text-red-400">
-          {storage === "invalid" ? "保存していた状態を復元できなかったため、初期盤面を表示しました。"
-            : "Cookieを利用できないため、盤面や設定を保存できません。"}
+          {storage === "unavailable" ? "ブラウザーの保存領域を読み込めないため、盤面や設定を保存できません。"
+            : saveFailed ? "盤面や設定を保存できません。ブラウザーのサイトデータの設定と空き容量をご確認ください。"
+              : "保存していた状態を復元できなかったため、初期盤面を表示しました。"}
         </p>
       )}
       <button

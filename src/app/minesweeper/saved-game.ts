@@ -34,9 +34,13 @@ export type Game = ReturnType<typeof choosePuzzle> & {
 };
 
 type Session = { settings: GameSettings; game: Game; mode: Mode; colorGame: ColorGame | null };
-type LoadResult = { status: "saved"; session: Session } | { status: "empty" | "invalid" | "unavailable" };
+type LoadResult =
+  | { status: "saved"; session: Session; legacyCookie?: string }
+  | { status: "unavailable"; session?: Session }
+  | { status: "empty" | "invalid" };
 
-export const gameCookieName = "riddletools_minesweeper";
+export const gameStorageKey = "riddletools_minesweeper";
+export const gameCookieName = gameStorageKey;
 const cookiePath = `${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/minesweeper`;
 const version = 1;
 
@@ -214,32 +218,42 @@ function readCookie(): string | undefined {
     .find((part) => part.startsWith(prefix))?.slice(prefix.length);
 }
 
-function accessDenied(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "SecurityError";
+function parseSession(raw: string, encoded = false): Session | null {
+  try {
+    return decodeSession(JSON.parse(encoded ? decodeURIComponent(raw) : raw));
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof URIError) return null;
+    throw error;
+  }
 }
 
 export function loadGame(): LoadResult {
-  let raw: string | undefined;
+  let local: string | null = null;
+  let unavailable = false;
   try {
-    raw = readCookie();
-  } catch (error) {
-    if (accessDenied(error)) return { status: "unavailable" };
-    throw error;
+    local = window.localStorage.getItem(gameStorageKey);
+  } catch {
+    // Do not overwrite an existing save if we could not inspect it.
+    unavailable = true;
   }
-  if (raw === undefined) return { status: "empty" };
+  if (local !== null) {
+    const session = parseSession(local);
+    if (session) return { status: "saved", session };
+  }
 
-  let payload: unknown;
+  let legacy: string | undefined;
   try {
-    payload = JSON.parse(decodeURIComponent(raw));
-  } catch (error) {
-    if (error instanceof SyntaxError || error instanceof URIError) return { status: "invalid" };
-    throw error;
+    legacy = readCookie();
+  } catch {
+    // Blocking cookies alone does not prevent localStorage saves.
   }
-  const session = decodeSession(payload);
-  return session ? { status: "saved", session } : { status: "invalid" };
+  const session = legacy === undefined ? null : parseSession(legacy, true);
+  if (unavailable) return { status: "unavailable", session: session ?? undefined };
+  if (session) return { status: "saved", session, legacyCookie: legacy };
+  return { status: local === null && legacy === undefined ? "empty" : "invalid" };
 }
 
-export function saveGame({ settings, game, mode, colorGame }: Session): boolean {
+export function saveGame({ settings, game, mode, colorGame }: Session, legacyCookie?: string): boolean {
   const payload = {
     version,
     settings,
@@ -272,13 +286,23 @@ export function saveGame({ settings, game, mode, colorGame }: Session): boolean 
       hint: game.hint,
     },
   };
-  const value = encodeURIComponent(JSON.stringify(payload));
-  const secure = window.location.protocol === "https:" ? "; Secure" : "";
+  const value = JSON.stringify(payload);
   try {
-    document.cookie = `${gameCookieName}=${value}; Path=${cookiePath}; Max-Age=31536000; SameSite=Lax${secure}`;
-    return readCookie() === value;
-  } catch (error) {
-    if (accessDenied(error)) return false;
-    throw error;
+    window.localStorage.setItem(gameStorageKey, value);
+    if (window.localStorage.getItem(gameStorageKey) !== value) return false;
+  } catch {
+    // Storage can be disabled or over quota. Retry on the next change.
+    return false;
   }
+  if (legacyCookie !== undefined) {
+    try {
+      // A different tab may have updated the cookie since we read it.
+      if (readCookie() === legacyCookie) {
+        document.cookie = `${gameCookieName}=; Path=${cookiePath}; Max-Age=0; SameSite=Lax`;
+      }
+    } catch {
+      // Cookie cleanup is optional once the new save is verified.
+    }
+  }
+  return true;
 }
