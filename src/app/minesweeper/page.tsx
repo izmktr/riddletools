@@ -12,10 +12,16 @@ import { HintGuide, reasonRing } from "./hint-guide";
 import { colorReasons, mineReasons } from "./hint-reasons";
 import { startColorGame, type ColorGame } from "./color-game";
 import { colorModeLabels, colorModes } from "./color-puzzles";
+import { LineClueValue } from "./line-clue-value";
 import { lineCells, lineClueCountRange, lineClueLabels, lineModes, type LineClue } from "./line-clues";
 import { choosePuzzle, clueLimits, difficulties, difficultyLabels, getPuzzleLayouts, type Difficulty } from "./puzzles";
 import { loadGame, saveGame, type Game, type GameSettings, type Mode, type Move } from "./saved-game";
 import { boardSizes, decodePuzzle, inferCells, inferFromClue, inferUniqueLine, neighbors, revealSafeCells, type Deductions, type VisibleCell } from "./solver";
+
+function ruleLabel(rule: Placement, i: number, count: number) {
+  const name = placements[rule][0];
+  return rule === "horizontal" ? `${name}[${palette[nextColorIndex(i, count)].name}]` : name;
+}
 
 function ruleHelp(rule: Placement, i: number, count: number) {
   if (rule !== "horizontal") return placements[rule][1];
@@ -126,6 +132,14 @@ export default function MinesweeperPage() {
   const cleared = isCleared(game);
   const activeLineMode = game.lineClues[0]?.mode;
   const lineRange = lineClueCountRange(size);
+  const lineHelp = {
+    none: "行・列のヒントを表示しません。",
+    count: colorMode === "mine" ? "地雷の個数を表示します。" : "表示された色のマス数を示します。",
+    blocks: colorMode === "mine" ? "連続する地雷の塊を数えます。1個でも1つの塊です。"
+      : "同じ色が連続する塊を数えます。1マスでも1つの塊です。",
+    longest: colorMode === "mine" ? "地雷が連続する最大のマス数を示します。"
+      : "同じ色が連続する最大のマス数を示します。",
+  }[lineMode];
 
   function updateSettings(next: Partial<GameSettings>) {
     if (randomizing) cancelRandom();
@@ -213,7 +227,7 @@ export default function MinesweeperPage() {
           <li>数字は斜めを含む周囲8マスのうち、そのマスと同じ色になるマスの数です。</li>
           <li>色付きのマスを押すと操作色を選び、無色のマスを押すと操作色で塗ります。操作色を除外するには右クリック（または Shift を押しながらクリック）します。</li>
           <li>理詰めで確定していない操作はミスになります。残り候補が1色になると自動で確定し、全マスの色が決まるとクリアです。</li>
-          <li>行列の「数」は表示色の個数、「ブロック」は同色の連続した塊の数（1マスも1つ）、「最大長」は最長の塊の長さです。数字をダブルクリックすると、その行・列だけで色が一通りに決まる場合にまとめて塗ります。</li>
+          <li>行列の「数」は表示色の個数、「ブロック」は同色の連続した塊の数（1マスも1つ）、「最大長」は最長の塊の長さです。数字をダブルクリックすると、その行・列だけで色が一通りに決まる場合にまとめて塗ります。「数」の指定色がすでに表示個数に達しているときは、ダブルクリックで残りの未確定マスにその色の×を付けます。</li>
           {activeRules ? <li>配置ルールを含めて推理します。簡単は候補の絞り込みだけで、普通と難しいでは仮定と矛盾の確認も使います。</li> : <li>簡単は手がかり2つ以下、普通は3つ以下で次の一手が見つかります。普通には3つ、難しいには4つ以上が必要な局面があります。盤面内と行・列の数字はそれぞれ手がかり1つです。</li>}
           <li>「ヒント」は1回目で対象マスを黄色、手がかりを水色の枠で示し、2回目で色を塗るか除外します。表示と実行はそれぞれ1回と数えます。</li>
         </ul>
@@ -297,7 +311,7 @@ export default function MinesweeperPage() {
                   <select aria-label={`${name}の配置ルール`} aria-describedby={`rule-help-${i}`} value={rule}
                     className="h-10 rounded border border-slate-400 bg-white px-1 text-slate-900"
                     onChange={e => changeRule(i, e.currentTarget.value as Placement)}>
-                    {(colorMode === "mine" ? mineRuleNames : ruleNames).map(r => <option key={r} value={r}>{placements[r][0]}</option>)}
+                    {(colorMode === "mine" ? mineRuleNames : ruleNames).map(r => <option key={r} value={r}>{ruleLabel(r, i, selectedRules.length)}</option>)}
                   </select>
                 </label>
                 <p className="text-xs leading-5" id={`rule-help-${i}`}>{ruleHelp(rule, i, selectedRules.length)}</p>
@@ -329,22 +343,31 @@ export default function MinesweeperPage() {
             </p>
           </div>
         )}
-        <label className="mt-3 flex items-center gap-2 font-medium">
-          行列
-          <select
-            value={lineMode}
-            className="h-10 rounded border border-slate-400 px-2 bg-white text-slate-900"
-            aria-describedby="minesweeper-line-help"
-            onChange={(event) => updateSettings({ lineMode: lineModes[event.currentTarget.selectedIndex] })}
-          >
-            {lineModes.map((option) => <option key={option} value={option}>{lineClueLabels[option]}</option>)}
-          </select>
-        </label>
-        <p id="minesweeper-line-help" className="mt-1">
-          行・列それぞれ{lineRange.min}〜{lineRange.max}本に、
-          {colorMode === "mine" ? "地雷の数、連続する地雷の塊の数" : "指定された色の数、同じ色が連続する塊の数"}、または最も長い塊の長さを表示します。
-          「新しい盤面」から適用されます。
-        </p>
+        <div className="mt-3 flex items-center gap-2">
+          <label className="flex shrink-0 items-center gap-1 font-medium">
+            行列
+            <select
+              value={lineMode}
+              className="h-10 rounded border border-slate-400 bg-white px-1 text-slate-900"
+              aria-describedby="minesweeper-line-help"
+              onChange={(event) => updateSettings({ lineMode: lineModes[event.currentTarget.selectedIndex] })}
+            >
+              {lineModes.map((option) => <option key={option} value={option}>{lineClueLabels[option]}</option>)}
+            </select>
+          </label>
+          <div id="minesweeper-line-help" className="min-w-0 text-xs leading-5" aria-live="polite">
+            <p>{lineHelp}</p>
+            {lineMode !== "none" && (
+              <div className="flex flex-wrap items-center gap-x-2">
+                <span aria-hidden="true" className="whitespace-nowrap">
+                  {lineMode === "longest" && "行"}<LineClueValue mode={lineMode} axis="row" value={3} />
+                  {lineMode === "longest" && <> 列<LineClueValue mode="longest" axis="column" value={3} /></>}
+                </span>
+                <span>行・列それぞれ{lineRange.min}〜{lineRange.max}本</span>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
       <div className="mb-2 flex flex-wrap gap-2">
         <button type="button" className="h-10 px-4 rounded bg-blue-600 text-white text-sm hover:bg-blue-700" onClick={newGame} disabled={waiting || randomizing} aria-busy={waiting}>
@@ -387,7 +410,7 @@ export default function MinesweeperPage() {
           <span>この盤面</span>
           {activeRules.map((rule, i) => rule !== "none" && (
             <details key={i} className={`rounded px-2 py-1 ${reasons?.rules.includes(i) ? reasonRing : ""} ${colorGame ? palette[i].background : "bg-slate-100 text-slate-900"}`}>
-              <summary className="cursor-pointer">{colorGame ? palette[i].name : "地雷"}・{placements[rule][0]}</summary>
+              <summary className="cursor-pointer">{colorGame ? palette[i].name : "地雷"}・{ruleLabel(rule, i, activeRules.length)}</summary>
               <p className="mt-1">{ruleHelp(rule, i, activeRules.length)}</p>
             </details>
           ))}
@@ -473,7 +496,7 @@ export default function MinesweeperPage() {
               onClick={(event) => { if (event.detail === 0) applyLineClue(clue); }}
               onDoubleClick={() => applyLineClue(clue)}
             >
-              {hideValue ? null : clue.value}
+              {!hideValue && <LineClueValue {...clue} />}
             </button>
           );
         })}

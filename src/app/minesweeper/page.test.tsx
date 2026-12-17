@@ -260,6 +260,7 @@ test("行列を有効にすると一部の行・列に数字が表示され、�
     random.mockRestore();
   }
   const row = screen.getByRole("button", { name: "3行の数: 0" });
+  expect(row.querySelector("svg")).toBeNull();
   expect(screen.getAllByRole("button", { name: /行の数:/ })).toHaveLength(2);
   expect(screen.getAllByRole("button", { name: /列の数:/ })).toHaveLength(2);
   const column = screen.getByRole("button", { name: "1列の数: 0" });
@@ -279,6 +280,29 @@ test("行列を有効にすると一部の行・列に数字が表示され、�
   expect(screen.getByText("ミス: 0回")).toBeInTheDocument();
 });
 
+test("行列の選択とカラーモードに合わせて説明と見本が切り替わる", () => {
+  render(<MinesweeperPage />);
+  fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
+  const line = screen.getByLabelText("行列");
+  const change = (value: string) => fireEvent.change(line, { target: { value } });
+  const help = document.getElementById("minesweeper-line-help")!;
+  expect(line).toHaveAccessibleDescription("行・列のヒントを表示しません。");
+  change("count");
+  expect(line).toHaveAccessibleDescription(/地雷の個数/);
+  expect(help.querySelectorAll("svg")).toHaveLength(0);
+  change("blocks");
+  expect(line).toHaveAccessibleDescription(/連続する地雷の塊/);
+  expect(help.querySelectorAll("svg")).toHaveLength(1);
+  fireEvent.change(screen.getByLabelText("カラーモード"), { target: { value: "3" } });
+  expect(line).toHaveAccessibleDescription(/同じ色が連続する塊/);
+  change("longest");
+  expect(line).toHaveAccessibleDescription(/同じ色が連続する最大のマス数/);
+  expect(help.querySelectorAll("svg")).toHaveLength(2);
+  change("none");
+  expect(help).not.toHaveTextContent("最大");
+  expect(help.querySelectorAll("svg")).toHaveLength(0);
+});
+
 test("8×8では数字を表示する行と列がそれぞれ3〜5本になる", () => {
   render(<MinesweeperPage />);
   fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
@@ -290,7 +314,22 @@ test("8×8では数字を表示する行と列がそれぞれ3〜5本になる",
     const clues = screen.getAllByRole("button", { name: new RegExp(`^\\d${axis}のブロック:`) });
     expect(clues.length).toBeGreaterThanOrEqual(3);
     expect(clues.length).toBeLessThanOrEqual(5);
+    for (const clue of clues) expect(clue.querySelector("path")).toHaveAttribute("d", "M7 3H2V21H7 M17 3H22V21H17");
   }
+});
+
+test.each(["mine", "3"])("最大長は行で左右、列で上下に線を付ける（%s）", mode => {
+  render(<MinesweeperPage />);
+  fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
+  fireEvent.change(screen.getByLabelText("カラーモード"), { target: { value: mode } });
+  fireEvent.change(screen.getByLabelText("行列"), { target: { value: "longest" } });
+  fireEvent.click(screen.getByRole("button", { name: "新しい盤面" }));
+  const row = screen.getAllByRole("button", { name: /行の最大長:/ })[0];
+  const column = screen.getAllByRole("button", { name: /列の最大長:/ })[0];
+  expect(row.querySelector("path")).toHaveAttribute("d", "M3 4V20 M21 4V20");
+  expect(column.querySelector("path")).toHaveAttribute("d", "M4 3H20 M4 21H20");
+  expect(row).toHaveTextContent(/^\d$/);
+  expect(column).toHaveTextContent(/^\d$/);
 });
 
 test("再読み込みで盤面の向きと進捗、次の盤面の設定、表示中のヒントを復元する", () => {
@@ -509,6 +548,45 @@ test("色付きマスで操作色を選べ、除外があと1色になると無�
   expect(get("1行1列: 赤")).toBeVisible();
 });
 
+test("行と列の指定色がそろったらダブルクリックで残りに×を重ね、最後の1色で確定する", () => {
+  render(<MinesweeperPage />);
+  startColorBoard(4, true);
+  const get = (name: string) => screen.getByRole("button", { name });
+  const row = get("1行の赤の数: 1");
+  fireEvent.doubleClick(row);
+  expect(get("1行4列: 無色、0")).toBeVisible();
+  fireEvent.click(get("赤"));
+  fireEvent.click(get("1行1列: 無色"));
+  fireEvent.click(get("緑"));
+  fireEvent.doubleClick(row);
+  expect(get("1行4列: 無色、0、赤×")).toBeVisible();
+  expect(get("1行1列: 赤")).toBeVisible();
+  expect(get("2行4列: 無色")).toBeVisible();
+  fireEvent.click(get("2行4列: 無色"));
+  fireEvent.click(get("3行4列: 無色"));
+  fireEvent.click(get("黄"));
+  fireEvent.contextMenu(get("1行4列: 無色、0、赤×"));
+  expect(get("1行4列: 無色、0、赤×、黄×")).toBeVisible();
+  const column = get("4列の緑の数: 2");
+  fireEvent.doubleClick(column);
+  expect(get("4行4列: 無色、緑×")).toBeVisible();
+  fireEvent.doubleClick(column);
+  expect(get("1行4列: 青、0")).toBeVisible();
+  expect(screen.getByText("ミス: 0回")).toBeVisible();
+});
+
+test("0個の列は最初から指定色を除外できる", () => {
+  render(<MinesweeperPage />);
+  fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
+  fireEvent.change(screen.getByLabelText("カラーモード"), { target: { value: "4" } });
+  fireEvent.click(screen.getByLabelText("無色マスを加える"));
+  fireEvent.change(screen.getByLabelText("行列"), { target: { value: "count" } });
+  makeColorBoard(0.5);
+  fireEvent.doubleClick(screen.getByRole("button", { name: "4列の黄の数: 0" }));
+  expect(screen.getAllByRole("button", { name: /4列: 無色.*黄×/ })).toHaveLength(3);
+  expect(screen.getByRole("button", { name: "3行4列: 赤" })).toBeVisible();
+});
+
 test("色付き行列をダブルクリックするとその行列だけで決まるマスをまとめて塗る", () => {
   render(<MinesweeperPage />);
   startColorBoard(2);
@@ -682,10 +760,10 @@ test("配置ルールを地雷と色別に設定でき、生成後は盤面と�
     select("地雷の配置ルール", "groups");
     expect(screen.getByText(/2・3・4個のどれか/)).toBeVisible();
     next();
-    expect(screen.getByText("地雷・同じ塊")).toBeVisible();
+    expect(screen.getByText("地雷・同数塊")).toBeVisible();
     page.unmount();
     page = render(<MinesweeperPage />);
-    expect(screen.getByText("地雷・同じ塊")).toBeVisible();
+    expect(screen.getByText("地雷・同数塊")).toBeVisible();
     open();
     select("カラーモード", "3");
     select("赤の配置ルール", "equal");
@@ -704,17 +782,39 @@ test("横隣はカラー専用で、使用色数に合わせて相手の色を�
   render(<MinesweeperPage />);
   fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
   const mine = within(screen.getByLabelText("地雷の配置ルール"));
-  expect(mine.queryByText("横隣")).toBeNull();
+  expect(mine.queryByText(/横隣/)).toBeNull();
   expect(mine.getByText("環状")).toBeInTheDocument();
   expect(mine.getByText("桂馬禁止")).toBeInTheDocument();
   const select = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
   select("カラーモード", "2");
   select("青の配置ルール", "horizontal");
+  expect(screen.getByLabelText("青の配置ルール")).toHaveDisplayValue("横隣[赤]");
   expect(screen.getByText(/青の左右.*赤が必要/)).toBeVisible();
   select("カラーモード", "4");
+  expect(screen.getByLabelText("青の配置ルール")).toHaveDisplayValue("横隣[緑]");
   expect(screen.getByText(/青の左右.*緑が必要/)).toBeVisible();
   select("黄の配置ルール", "horizontal");
   expect(screen.getByText(/黄の左右.*赤が必要/)).toBeVisible();
+});
+
+test("折りたたんだ横隣の相手は次の設定ではなくプレイ中の色数で決まる", () => {
+  const random = generator(53);
+  const mock = jest.spyOn(Math, "random").mockImplementation(() => random(65536) / 65536);
+  try {
+    render(<MinesweeperPage />);
+    const rules = screen.getByRole("button", { name: "追加ルール" });
+    fireEvent.click(rules);
+    fireEvent.change(screen.getByLabelText("カラーモード"), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText("青の配置ルール"), { target: { value: "horizontal" } });
+    fireEvent.click(screen.getByRole("button", { name: "新しい盤面" }));
+    expect(screen.getByText("青・横隣[赤]")).toBeVisible();
+    fireEvent.click(rules);
+    fireEvent.change(screen.getByLabelText("カラーモード"), { target: { value: "3" } });
+    expect(screen.getByLabelText("青の配置ルール")).toHaveDisplayValue("横隣[緑]");
+    expect(screen.getByText("青・横隣[赤]")).toBeVisible();
+  } finally {
+    mock.mockRestore();
+  }
 });
 
 test("生成できないときはプレイ中の盤面を維持して再試行できる", () => {

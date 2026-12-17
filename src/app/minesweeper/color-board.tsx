@@ -3,6 +3,7 @@
 import type { Dispatch, SetStateAction } from "react";
 import { colorCleared, playColor, requestColorHint, updateColors, type ColorGame } from "./color-game";
 import { colorBit, colors, inferColors, knownColor, type Color, type ColorLine } from "./color-solver";
+import { LineClueValue } from "./line-clue-value";
 import { lineCells, lineClueLabels } from "./line-clues";
 import { difficultyLabels } from "./puzzles";
 import { neighbors } from "./solver";
@@ -58,7 +59,11 @@ export default function ColorBoard({ game, reasons, setGame, hideCompletedClues 
   function applyLine(clue: ColorLine) {
     change((current) => {
       const next = inferColors(size, current.domains, current.puzzle.numbers.map(() => null), [clue]);
-      return lineCells(size, clue).every((cell) => knownColor(next[cell]) !== undefined) ? updateColors(current, next) : current;
+      const cells = lineCells(size, clue);
+      const countMet = clue.mode === "count"
+        && cells.filter(cell => current.domains[cell] === colorBit(clue.color)).length === clue.value;
+      return countMet || cells.every(cell => knownColor(next[cell]) !== undefined)
+        ? updateColors(current, next) : current;
     });
   }
 
@@ -113,7 +118,7 @@ export default function ColorBoard({ game, reasons, setGame, hideCompletedClues 
               onClick={(event) => { if (event.detail === 0) applyLine(clue); }}
               onDoubleClick={() => applyLine(clue)}
             >
-              {!hide && clue.value}
+              {!hide && <LineClueValue {...clue} />}
             </button>
           );
         })}

@@ -13,7 +13,7 @@ export const placements = {
   horizontal: ["横隣", "左右の少なくとも一方に次の色があります。"],
   loop: ["環状", "4マス以上で内側に1マス以上を囲む輪を1つ作ります。直進・90度・135度のみ。直角の角を横切る斜めは数えません。"],
   knight: ["桂馬禁止", "縦に2マス・横に1マス、または縦に1マス・横に2マス離れた位置に同じ対象を置けません。"],
-  groups: ["同じ塊", "縦横でつながる塊はすべて同じ大きさです。2・3・4個のどれかを推理します。斜めは別の塊です。"],
+  groups: ["同数塊", "縦横でつながる塊はすべて同じ大きさです。2・3・4個のどれかを推理します。斜めは別の塊です。"],
 } as const;
 export type Placement = keyof typeof placements;
 export const ruleNames = Object.keys(placements) as Placement[];

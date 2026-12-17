@@ -102,7 +102,7 @@ test.each(["loop", "horizontal", "knight"] as const)("%sを使う問題を生成
   }
 });
 
-test("同じ塊だけは上下左右で数え、サイズを全体で共有する", () => {
+test("同数塊だけは上下左右で数え、サイズを全体で共有する", () => {
   expect(accepts("groups", ["##..","..##","....","...."])).toBe(true);
   expect(accepts("groups", ["##..","#...","...#","..##"])).toBe(true);
   expect(accepts("groups", ["##..","##..","..##","..##"])).toBe(true);
