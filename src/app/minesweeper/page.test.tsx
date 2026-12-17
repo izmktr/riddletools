@@ -366,11 +366,11 @@ function startColorBoard(count: 2 | 3 | 4, colorless = false) {
   fireEvent.change(screen.getByLabelText("カラーモード"), { target: { value: String(count) } });
   if (colorless) fireEvent.click(screen.getByRole("checkbox", { name: "無色マスを加える" }));
   fireEvent.change(screen.getByLabelText("行列"), { target: { value: "count" } });
-  makeColorBoard();
+  makeColorBoard(count === 2 ? 0.97 : 0.99);
 }
 
-function makeColorBoard() {
-  const random = jest.spyOn(Math, "random").mockReturnValue(0.99);
+function makeColorBoard(sample = 0.99) {
+  const random = jest.spyOn(Math, "random").mockReturnValue(sample);
   try {
     fireEvent.click(screen.getByRole("button", { name: "新しい盤面" }));
   } finally {
@@ -384,31 +384,31 @@ test("色付きマスで操作色を選べ、除外があと1色になると無�
   expect(screen.getByRole("button", { name: "追加ルール" })).toHaveAttribute("aria-expanded", "false");
   const get = (name: string | RegExp) => screen.getByRole("button", { name });
 
-  fireEvent.doubleClick(get("1行の青の数: 1"));
-  expect(get("1行3列: 無色、2")).toBeVisible();
+  fireEvent.doubleClick(get("4列の緑の数: 2"));
+  expect(get("2行3列: 無色、4")).toBeVisible();
   fireEvent.click(screen.getAllByRole("button", { name: /^\d行\d列: 赤/ })[0]);
   expect(get("赤")).toHaveAttribute("aria-pressed", "true");
-  fireEvent.contextMenu(get("1行3列: 無色、2"));
-  expect(get("1行3列: 無色、2")).toBeVisible();
+  fireEvent.contextMenu(get("2行3列: 無色、4"));
+  expect(get("2行3列: 無色、4")).toBeVisible();
   expect(screen.getByText("ミス: 1回")).toBeVisible();
 
   fireEvent.click(get("緑"));
-  fireEvent.contextMenu(get("1行3列: 無色、2"));
-  expect(get("1行3列: 無色、2、緑×")).toBeVisible();
+  fireEvent.contextMenu(get("2行3列: 無色、4"));
+  expect(get("2行3列: 無色、4、緑×")).toBeVisible();
   fireEvent.click(get("青"));
-  fireEvent.click(get("1行3列: 無色、2、緑×"), { shiftKey: true });
-  expect(get("1行3列: 赤、2")).toBeVisible();
-  fireEvent.click(get("1行3列: 赤、2"));
-  fireEvent.click(get("4行1列: 無色"));
-  expect(get("4行1列: 赤")).toBeVisible();
+  fireEvent.click(get("2行3列: 無色、4、緑×"), { shiftKey: true });
+  expect(get("2行3列: 赤、4")).toBeVisible();
+  fireEvent.click(get("2行3列: 赤、4"));
+  fireEvent.click(get("1行1列: 無色"));
+  expect(get("1行1列: 赤")).toBeVisible();
 });
 
 test("色付き行列をダブルクリックするとその行列だけで決まるマスをまとめて塗る", () => {
   render(<MinesweeperPage />);
   startColorBoard(2);
-  fireEvent.doubleClick(screen.getByRole("button", { name: "3列の赤の数: 2" }));
-  expect(screen.getByRole("button", { name: "1行3列: 赤" })).toBeVisible();
-  expect(screen.getByRole("button", { name: "4行3列: 赤" })).toBeVisible();
+  fireEvent.doubleClick(screen.getByRole("button", { name: "1列の青の数: 4" }));
+  expect(screen.getByRole("button", { name: "1行1列: 青" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "4行1列: 青" })).toBeVisible();
   expect(screen.getByRole("button", { name: "2行4列: 無色" })).toBeVisible();
 });
 
@@ -417,19 +417,21 @@ test("8×8のカラーモードの進捗、保留中のヒント、次の盤面�
   fireEvent.change(screen.getByLabelText("盤面サイズ"), { target: { value: "8" } });
   fireEvent.change(screen.getByLabelText("難易度"), { target: { value: "hard" } });
   fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "？マス" }));
   fireEvent.change(screen.getByLabelText("カラーモード"), { target: { value: "4" } });
   fireEvent.click(screen.getByRole("checkbox", { name: "無色マスを加える" }));
-  fireEvent.click(screen.getByRole("checkbox", { name: "？マス" }));
+  expect(screen.queryByLabelText("？マス")).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("行列"), { target: { value: "count" } });
   makeColorBoard();
   const palette = () => within(screen.getByRole("group", { name: "操作色" }));
   const boardLabels = () => within(screen.getByRole("group", { name: "マインスイーパーの盤面" }))
     .getAllByRole("button").map((button) => button.getAttribute("aria-label"));
   fireEvent.click(palette().getByRole("button", { name: "緑" }));
-  fireEvent.contextMenu(screen.getByRole("button", { name: "3行7列: 無色、1" }));
-  expect(screen.getByRole("button", { name: "3行7列: 無色、1、緑×" })).toBeVisible();
+  fireEvent.contextMenu(screen.getByRole("button", { name: "2行6列: 無色、3" }));
+  expect(screen.getByRole("button", { name: "2行6列: 無色、3、緑×" })).toBeVisible();
   const hintButton = () => screen.getByRole("button", { name: "ヒント" });
   const beforeHint = boardLabels();
+  expect(beforeHint.join("")).not.toContain("？");
   fireEvent.click(hintButton());
   const highlighted = screen.getByRole("button", { name: /、ヒント$/ }).getAttribute("aria-label");
   expect(highlighted).toMatch(/無色/);
@@ -455,4 +457,25 @@ test("8×8のカラーモードの進捗、保留中のヒント、次の盤面�
   expect(screen.getByLabelText("カラーモード")).toHaveValue("mine");
   fireEvent.click(screen.getByRole("button", { name: "新しい盤面" }));
   expect(screen.getByRole("group", { name: "操作モード" })).toBeVisible();
+});
+
+test("カラーモードでは？関連の項目を隠し、マインに戻すと設定を保持する", () => {
+  render(<MinesweeperPage />);
+  fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
+  fireEvent.click(screen.getByRole("button", { name: "オプション" }));
+  fireEvent.click(screen.getByLabelText("？マス"));
+  fireEvent.click(screen.getByLabelText("？を空欄にする"));
+  for (const value of ["2", "3", "4"]) {
+    fireEvent.change(screen.getByLabelText("カラーモード"), { target: { value } });
+    expect(screen.queryByLabelText("？マス")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("？を空欄にする")).not.toBeInTheDocument();
+  }
+  makeColorBoard();
+  expect(screen.queryByText("？マス")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
+  fireEvent.change(screen.getByLabelText("カラーモード"), { target: { value: "mine" } });
+  expect(screen.getByLabelText("？マス")).toBeChecked();
+  expect(screen.queryByLabelText("？を空欄にする")).not.toBeInTheDocument();
+  makeColorBoard();
+  expect(screen.getByLabelText("？を空欄にする")).toBeChecked();
 });

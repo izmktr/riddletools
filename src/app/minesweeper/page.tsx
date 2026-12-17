@@ -91,8 +91,8 @@ export default function MinesweeperPage() {
       setMode("open");
       setColorGame(null);
     } else {
-      const puzzle = chooseColorPuzzle(size, colorMode, difficulty, lineMode, colorless, mysteryCells, colorGame?.puzzle);
-      setColorGame(startColorGame(puzzle, difficulty));
+      const puzzle = chooseColorPuzzle(size, colorMode, difficulty, lineMode, colorless, false, colorGame?.puzzle);
+      setColorGame(startColorGame(puzzle, puzzle.difficulty));
     }
     setShowRules(false);
   }
@@ -220,7 +220,7 @@ export default function MinesweeperPage() {
         {!showRules && colorMode !== "mine" && colorless && (
           <span className="rounded bg-slate-100 px-2 py-1 text-sm text-slate-900">無色マス</span>
         )}
-        {!showRules && mysteryCells && (
+        {!showRules && colorMode === "mine" && mysteryCells && (
           <span className="rounded bg-violet-100 px-2 py-1 text-sm text-violet-900">？マス</span>
         )}
         {!showRules && lineMode !== "none" && (
@@ -248,21 +248,19 @@ export default function MinesweeperPage() {
             <p id="minesweeper-colorless-help" className="mt-1">数字が見えていても、自分の色がまだ分からないマスを加えます。</p>
           </div>
         )}
-        <label className="mt-3 flex items-center gap-2 font-medium">
-          <input
-            type="checkbox"
-            checked={mysteryCells}
-            aria-describedby="minesweeper-mystery-help"
-            onChange={(event) => updateSettings({ mysteryCells: event.currentTarget.checked })}
-          />
-          ？マス
-        </label>
-        <p id="minesweeper-mystery-help" className="mt-1">
-          {colorMode === "mine"
-            ? "すべての地雷を特定できる範囲で、数字をなるべく多く「？」にします。初期盤面に「？」がなく、開いてから現れることもあります。"
-            : "すべての色を特定できる範囲で、数字をなるべく多く「？」にします。"}
-          「新しい盤面」から適用されます。
-        </p>
+        {colorMode === "mine" && (
+          <div className="mt-3">
+            <label className="flex items-center gap-2 font-medium">
+              <input type="checkbox" checked={mysteryCells} aria-describedby="minesweeper-mystery-help"
+                onChange={(event) => updateSettings({ mysteryCells: event.currentTarget.checked })} />
+              ？マス
+            </label>
+            <p id="minesweeper-mystery-help" className="mt-1">
+              すべての地雷を特定できる範囲で、数字をなるべく多く「？」にします。初期盤面に「？」がなく、開いてから現れることもあります。
+              「新しい盤面」から適用されます。
+            </p>
+          </div>
+        )}
         <label className="mt-3 flex items-center gap-2 font-medium">
           行列
           <select
@@ -305,21 +303,23 @@ export default function MinesweeperPage() {
           必要のないヒントを消す
         </label>
         <p id="minesweeper-hide-clues-help" className="mt-1">
-          {colorGame ? "マス自身と周囲、または同じ行・列の色がすべて確定した数字や「？」を隠します。"
+          {colorGame ? "マス自身と周囲、または同じ行・列の色がすべて確定した数字を隠します。"
             : "周囲や同じ行・列が開封済みのマスと旗だけになると、数字や「？」を隠します。"}
           今の盤面にすぐ反映されます。
         </p>
-        <label className="mt-3 flex items-center gap-2 font-medium">
-          <input
-            type="checkbox"
-            checked={blankMysteryCells}
-            onChange={(event) => updateSettings({ blankMysteryCells: event.currentTarget.checked })}
-          />
-          ？を空欄にする
-        </label>
+        {colorMode === "mine" && !colorGame && (
+          <label className="mt-3 flex items-center gap-2 font-medium">
+            <input
+              type="checkbox"
+              checked={blankMysteryCells}
+              onChange={(event) => updateSettings({ blankMysteryCells: event.currentTarget.checked })}
+            />
+            ？を空欄にする
+          </label>
+        )}
       </div>
 
-      {colorGame ? <ColorBoard game={colorGame} setGame={setColorGame} hideCompletedClues={hideCompletedClues} blankMysteryCells={blankMysteryCells} /> : <>
+      {colorGame ? <ColorBoard game={colorGame} setGame={setColorGame} hideCompletedClues={hideCompletedClues} /> : <>
       <div role="group" aria-label="操作モード" className="flex flex-wrap gap-2 mb-3">
         {modes.map(({ value, label }) => (
           <button

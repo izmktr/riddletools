@@ -18,10 +18,9 @@ type Props = {
   game: ColorGame;
   setGame: Dispatch<SetStateAction<ColorGame | null>>;
   hideCompletedClues: boolean;
-  blankMysteryCells: boolean;
 };
 
-export default function ColorBoard({ game, setGame, hideCompletedClues, blankMysteryCells }: Props) {
+export default function ColorBoard({ game, setGame, hideCompletedClues }: Props) {
   const { puzzle, domains } = game;
   const { size, count, lines } = puzzle;
   const cleared = colorCleared(game);
@@ -114,9 +113,7 @@ export default function ColorBoard({ game, setGame, hideCompletedClues, blankMys
           const column = cell % size + 1;
           const number = puzzle.numbers[cell];
           const marks = color === undefined ? activeColors.filter((candidate) => !(mask & colorBit(candidate))) : [];
-          const mystery = puzzle.mystery[cell];
-          const hidden = (mystery && blankMysteryCells) || (hideCompletedClues && color !== undefined && complete(neighbors(size, cell)));
-          const value = hidden ? null : mystery ? "？" : number;
+          const value = hideCompletedClues && color !== undefined && complete(neighbors(size, cell)) ? null : number;
           const hinted = game.hint?.cell === cell;
           const label = [
             `${row}行${column}列: ${color === undefined ? "無色" : palette[color].name}`,
@@ -135,11 +132,11 @@ export default function ColorBoard({ game, setGame, hideCompletedClues, blankMys
               }`}
               style={lines.length ? { gridColumn: column + 1, gridRow: row + 1 } : undefined}
               onClick={(event) => play(cell, event.shiftKey)}
-              onDoubleClick={color !== undefined && !hidden && number !== null && !cleared ? () => applyClue(cell) : undefined}
+              onDoubleClick={color !== undefined && value !== null && !cleared ? () => applyClue(cell) : undefined}
               onContextMenu={(event) => { event.preventDefault(); play(cell, true); }}
             >
               {value}
-              {marks.length > 0 && <span aria-hidden="true" className="flex justify-center text-[0.65rem] leading-none">
+              {marks.length > 0 && <span aria-hidden="true" className="flex flex-wrap justify-center gap-x-0.5 text-xl font-black leading-none sm:text-2xl">
                 {marks.map((mark) => <span key={mark} className={palette[mark].ink}>×</span>)}
               </span>}
             </button>

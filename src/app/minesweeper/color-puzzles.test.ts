@@ -1,11 +1,14 @@
+import { buildCore, expand } from "./color-generator";
+import { overlapSeeds } from "./color-layouts";
 import { playColor, requestColorHint, startColorGame } from "./color-game";
-import { chooseColorPuzzle, solveColors, type ColorPuzzle } from "./color-puzzles";
-import { colorBit, colorCounts, colorLineValue, inferColors, knownColor, type Color } from "./color-solver";
+import { chooseColorPuzzle, matchesColorDifficulty, solveColors, type ColorPuzzle } from "./color-puzzles";
+import { colorBit, colorCounts, colorLineValue, colors, inferColors, knownColor, type Color } from "./color-solver";
 import { lineModes } from "./line-clues";
 import { clueLimits, difficulties } from "./puzzles";
 import { boardSizes, neighbors } from "./solver";
 
 const lineBounds = { 4: [1, 3], 5: [1, 4], 6: [2, 4], 7: [2, 5], 8: [3, 5] };
+
 const switches = [false, true];
 const configurations = boardSizes.flatMap((size) => colorCounts.flatMap((count) => difficulties.flatMap((difficulty) =>
   lineModes.flatMap((mode) => switches.flatMap((colorless) => switches.map((mystery) =>
@@ -22,7 +25,8 @@ test.each(configurations)(
       const { initial, solution, numbers, lines } = puzzle;
       expect(solution).toHaveLength(size ** 2);
       expect(new Set(solution).size).toBe(count);
-      expect(initial.some((mask) => knownColor(mask) === undefined)).toBe(true);
+      const blank = initial.filter((mask, cell) => knownColor(mask) === undefined && numbers[cell] === null);
+      expect(blank.length).toBeGreaterThanOrEqual(Math.ceil(size ** 2 / 2));
       expect(numbers.some((value, cell) => value !== null && knownColor(initial[cell]) === undefined)).toBe(colorless);
       expect(puzzle.mystery.some(Boolean)).toBe(mystery);
       numbers.forEach((value, cell) => {
@@ -47,7 +51,8 @@ test.each(configurations)(
         if (mode === "longest") expect(lines.some((clue) => clue.value > 1)).toBe(true);
       }
       expect(solveColors(puzzle, clueLimits[difficulty])).toBe(true);
-      if (difficulty !== "easy") expect(solveColors(puzzle, difficulty === "normal" ? 2 : 3)).toBe(false);
+      expect(difficulties.indexOf(puzzle.difficulty)).toBeLessThanOrEqual(difficulties.indexOf(difficulty));
+      expect(matchesColorDifficulty(puzzle, puzzle.difficulty)).toBe(true);
     } finally {
       random.mockRestore();
     }
@@ -69,6 +74,21 @@ test("無色の0と行の色数を組み合わせると、0のマス自身の色
   numbers[0] = 0;
   expect(inferColors(4, domains, numbers, [], 2)[0]).toBe(6);
   expect(inferColors(4, domains, numbers, [{ axis: "row", index: 0, mode: "count", color: 1, value: 0 }], 2)[0]).toBe(4);
+});
+
+test("列のブロック数では赤と青の両方が成立しても、無色マスの数字から赤に確定する", () => {
+  const domains = [
+    1, 2, 2, 1, 2,
+    2, 1, 2, 2, 3,
+    2, 1, 2, 2, 1,
+    1, 1, 2, 2, 1,
+    2, 1, 2, 2, 1,
+  ];
+  const numbers = Array<number | null>(25).fill(null);
+  const lines = [{ axis: "column", index: 4, mode: "blocks", value: 2 }] as const;
+  expect(inferColors(5, domains, numbers, lines, 2)[9]).toBe(3);
+  numbers[9] = 2;
+  expect(inferColors(5, domains, numbers, lines, 2)[9]).toBe(1);
 });
 
 test("正解データと一致しても根拠のない除外はミスになり、ヒントは確定した除外を1色だけ適用する", () => {
@@ -101,6 +121,77 @@ test("同じ生成条件が連続しても色の配置は直前と異なる", ()
     const next = chooseColorPuzzle(4, 2, "easy", "count", true, false, first);
     expect(next.solution).not.toEqual(first.solution);
     expect(solveColors(next, 2)).toBe(true);
+  } finally {
+    random.mockRestore();
+  }
+});
+
+test("難しい候補がないときは普通の候補を残し、難易度を実際の解法に合わせる", () => {
+  const random = jest.spyOn(Math, "random").mockReturnValue(0.31);
+  try {
+    const puzzle = chooseColorPuzzle(5, 4, "hard", "none", false, false);
+    expect(puzzle.difficulty).toBe("normal");
+    expect(solveColors(puzzle, 2)).toBe(false);
+    expect(solveColors(puzzle, 3)).toBe(true);
+    random.mockReturnValue(0.73);
+    expect(chooseColorPuzzle(5, 4, "hard", "none", false, false).difficulty).toBe("hard");
+  } finally {
+    random.mockRestore();
+  }
+});
+
+test("向きと配色を固定しても、ヒントの位置が変わる", () => {
+  const random = jest.spyOn(Math, "random").mockReturnValue(0.99);
+  try {
+    const layouts = new Set([0.11, 0.31, 0.58, 0.73].map(sample => {
+      random.mockReturnValueOnce(sample);
+      const puzzle = chooseColorPuzzle(4, 3, "easy", "none", false, false);
+      return puzzle.numbers.map(value => value === null ? "." : "o").join("");
+    }));
+    expect(layouts.size).toBeGreaterThan(1);
+  } finally {
+    random.mockRestore();
+  }
+});
+
+test("外側だけで解け、単独の数字だけでは解けない配置を使う", () => {
+  for (const size of [6, 7, 8] as const) for (const count of colorCounts) {
+    const core = buildCore(count, false, 1);
+    for (const seed of overlapSeeds[size][count]) {
+      const board = expand(core, size, seed, colors);
+      const inside = (cell: number) => cell % size < 4 && Math.floor(cell / size) < 4;
+      const initial = board.initial.map((mask, i) => inside(i) ? colorBit(board.solution[i]) : mask);
+      const numbers = board.numbers.map((value, i) => inside(i) ? null : value);
+      expect(solveColors({ ...board, initial, numbers }, 3)).toBe(true);
+      expect(afterSingles({ ...board, initial, numbers }).some(mask => knownColor(mask) === undefined)).toBe(true);
+    }
+  }
+});
+
+function afterSingles(puzzle: ColorPuzzle) {
+  let domains = puzzle.initial;
+  while (true) {
+    const next = inferColors(puzzle.size, domains, puzzle.numbers, puzzle.lines, 1);
+    if (next.every((mask, i) => mask === domains[i])) return next;
+    domains = next;
+  }
+}
+
+test.each(lineModes)("8×8・4色・難しいでは単独ヒントを使い切っても盤面全体に推理が残る / %s", mode => {
+  const random = jest.spyOn(Math, "random");
+  try {
+    for (const sample of [0.11, 0.31, 0.54, 0.99]) {
+      random.mockReturnValue(sample);
+      const puzzle = chooseColorPuzzle(8, 4, "hard", mode, false, false);
+      expect(puzzle.difficulty).toBe("hard");
+      const domains = afterSingles(puzzle);
+      const remaining = [0, 0, 0, 0];
+      domains.forEach((mask, i) => {
+        if (knownColor(mask) === undefined) remaining[Number(i % 8 >= 4) + 2 * Number(i >= 32)]++;
+      });
+      expect(Math.min(...remaining)).toBeGreaterThanOrEqual(3);
+      expect(remaining.reduce((a, b) => a + b)).toBeGreaterThanOrEqual(28);
+    }
   } finally {
     random.mockRestore();
   }

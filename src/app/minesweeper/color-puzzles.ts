@@ -1,8 +1,9 @@
-import { allColors, colorBit, colorLineValue, colors, inferColors, sameColorCount, type Color, type ColorCount, type ColorLine } from "./color-solver";
-import { getColorExpansion } from "./color-layouts";
-import { lineCells, lineClueCountRange, type LineMode } from "./line-clues";
-import { clueLimits, orientedLine, orientedSources, type Difficulty } from "./puzzles";
-import type { BoardSize } from "./solver";
+import { allColors, colorBit, colors, inferColors, isUniqueColoring, knownColor, reduceLocalClues, type Color, type ColorCount, type ColorLine } from "./color-solver";
+import { buildCore, expand, generator, simpleBoard, withLines } from "./color-generator";
+import { overlapSeeds, startingPoints } from "./color-layouts";
+import { lineCells, type LineMode } from "./line-clues";
+import { clueLimits, difficulties, orientedLine, orientedSources, type Difficulty } from "./puzzles";
+import { neighbors, type BoardSize } from "./solver";
 
 export const colorModes = ["mine", 2, 3, 4] as const;
 export type ColorMode = (typeof colorModes)[number];
@@ -27,9 +28,23 @@ function shuffle<T>(items: T[], random: () => number): T[] {
 }
 
 export function solveColors(puzzle: ColorPuzzle, limit?: 2 | 3): boolean {
-  let domains = puzzle.initial;
+  const { size, numbers, lines } = puzzle;
+  let domains = limit && lines.length ? reduceLocalClues(size, puzzle.initial, numbers, limit) : puzzle.initial;
+  const covered = new Set(lines.flatMap((line) => lineCells(size, line)));
+  if (domains.some((mask, cell) => knownColor(mask) === undefined && !covered.has(cell)
+    && numbers[cell] === null && neighbors(size, cell).every((other) => numbers[other] === null))) return false;
+
   while (domains.some((mask, index) => mask !== colorBit(puzzle.solution[index]))) {
-    const next = inferColors(puzzle.size, domains, puzzle.numbers, puzzle.lines, limit);
+    const local = inferColors(size, domains, numbers, lines, 1);
+    if (local.some((mask, index) => mask !== domains[index])) {
+      domains = local;
+      continue;
+    }
+    if (limit === undefined) return isUniqueColoring(size, domains, numbers, lines, puzzle.solution);
+    // Exhaust cheaper pairs before enumerating triples on large boards.
+    const pair = inferColors(size, domains, numbers, lines, 2, true);
+    const next = limit === 3 && pair.every((mask, i) => mask === domains[i])
+      ? inferColors(size, domains, numbers, lines, 3, true) : pair;
     if (next.every((mask, index) => mask === domains[index])) return false;
     domains = next;
   }
@@ -40,27 +55,111 @@ export function matchesColorDifficulty(puzzle: ColorPuzzle, difficulty: Difficul
   if (new Set(puzzle.solution).size !== puzzle.count
     || (puzzle.lines[0]?.mode === "longest" && !puzzle.lines.some((clue) => clue.value !== 1))) return false;
   const lower = difficulty === "hard" ? 3 : 2;
-  return (difficulty === "easy" || !solveColors(puzzle, lower)) && solveColors(puzzle, clueLimits[difficulty]);
+  return solveColors(puzzle, clueLimits[difficulty]) && (difficulty === "easy" || !solveColors(puzzle, lower));
 }
 
-function addMysteries(puzzle: ColorPuzzle, difficulty: Difficulty, order: readonly number[]): ColorPuzzle {
-  const numbers = [...puzzle.numbers];
-  const mystery = [...puzzle.mystery];
-  for (const cell of order) {
-    if (numbers[cell] === null || (puzzle.initial[cell] & (puzzle.initial[cell] - 1)) !== 0) continue;
-    const value = numbers[cell];
-    numbers[cell] = null;
-    if (solveColors({ ...puzzle, numbers }, clueLimits[difficulty])) mystery[cell] = true;
-    else numbers[cell] = value;
+function exhaustSingles({ size, initial, numbers, lines }: ColorPuzzle) {
+  let domains = initial;
+  let rounds = 0;
+  while (true) {
+    const next = inferColors(size, domains, numbers, lines, 1);
+    if (next.every((mask, i) => mask === domains[i])) break;
+    domains = next;
+    rounds++;
   }
-  return { ...puzzle, numbers, mystery };
+  return { domains, rounds };
+}
+
+function rate(puzzle: ColorPuzzle, requested: Difficulty) {
+  const { initial, size, numbers, lines, count, solution } = puzzle;
+  if (new Set(solution).size !== count || (lines.length && lines[0].mode === "longest" && lines.every(line => line.value === 1))) return;
+  const visible = initial.filter((mask, i) => knownColor(mask) !== undefined || numbers[i] !== null).length;
+  if (visible > size ** 2 / 2) return;
+
+  const { domains, rounds } = exhaustSingles(puzzle);
+  const unresolved = domains.filter(mask => knownColor(mask) === undefined).length;
+  const rest = { ...puzzle, initial: domains };
+  if (unresolved && !isUniqueColoring(size, domains, numbers, lines, solution)) return;
+  const level = !unresolved || solveColors(rest, 2) ? 0 : solveColors(rest, 3) ? 1 : 2;
+  if (level > difficulties.indexOf(requested)) return;
+  // Lexicographic priority: required clue group, stalled cells, propagation
+  // rounds, then fewer initially visible cells (including uncolored numbers).
+  const score = ((level * 100 + unresolved) * 100 + rounds) * 100 - visible;
+  return { puzzle, score, difficulty: difficulties[level] };
+}
+
+// Score the playable board after repeatedly applying every single clue,
+// including line clues. Reward work remaining in several parts of the board.
+function expandChallenge(core: ColorPuzzle, size: 6 | 7 | 8, mode: LineMode, pick: (limit: number) => number) {
+  const random = () => pick(0x100000000) / 0x100000000;
+  const seeds = shuffle([...overlapSeeds[size][core.count]], random);
+  let best: ColorPuzzle | undefined;
+  let bestScore = -1;
+  for (const seed of seeds) {
+    const palette = shuffle(colors.slice(0, core.count), random);
+    const puzzle = withLines(expand(core, size, seed, palette), mode, pick(0x100000000));
+    const { domains } = exhaustSingles(puzzle);
+    const remaining = [0, 0, 0, 0];
+    domains.forEach((mask, cell) => {
+      if (knownColor(mask) !== undefined) return;
+      const quadrant = Number(cell % size >= size / 2) + 2 * Number(Math.floor(cell / size) >= size / 2);
+      remaining[quadrant]++;
+    });
+    const total = remaining.reduce((a, b) => a + b);
+    // A single comparison can unlock a long chain. Sample one such move
+    // and prefer boards that still need reasoning after that chain ends.
+    const pair = inferColors(size, domains, puzzle.numbers, puzzle.lines, 2, true);
+    const afterPair = exhaustSingles({ ...puzzle, initial: pair }).domains;
+    const later = afterPair.filter(mask => knownColor(mask) === undefined).length;
+    const score = total + 2 * Math.min(...remaining) + Math.min(later, size * 2);
+    if (score > bestScore) {
+      bestScore = score;
+      best = puzzle;
+    }
+    if (total >= size * size * 0.5 && Math.min(...remaining) >= 3 && later >= size * 2) break;
+  }
+  return best!;
+}
+
+function generate(size: BoardSize, count: ColorCount, difficulty: Difficulty, mode: LineMode, colorless: boolean) {
+  const pick = generator(Math.floor(Math.random() * 0x100000000));
+  const seeds = startingPoints[count];
+  let best: ReturnType<typeof rate>;
+  // Large boards use independently solvable outer clues that cannot simplify the core.
+  const small = size <= 5;
+  const attempts = size === 5 ? 72 : 48;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const fresh = difficulty === "easy" || attempt % 3 === 0;
+    const target = small && difficulty === "hard" && attempt >= 24 && attempt % 3 === 1 ? "normal" : difficulty;
+    const pool = target === "easy" ? [] : seeds[target][Number(colorless)];
+    const seed = fresh ? pick(0x100000000) : pool[pick(pool.length)];
+    const core = buildCore(count, colorless, seed, fresh || (!small && attempt >= 40) ? undefined : pick);
+    const board = size === 5 ? expand(core, size, pick(0x100000000)) : core;
+    const candidate = rate(small ? withLines(board, mode, pick(0x100000000)) : board, difficulty);
+    if (!candidate) continue;
+    if (!best || candidate.score > best.score) best = candidate;
+    if (best.difficulty === difficulty && attempt >= 8) break;
+  }
+  if (!best) {
+    const board = simpleBoard(size === 5 ? 5 : 4, count, colorless, pick);
+    return {
+      puzzle: withLines(small ? board : expand(board, size, pick(0x100000000)), mode, pick(0x100000000)),
+      difficulty: "easy" as const,
+    };
+  }
+  if (size === 4 || size === 5) return best;
+  if (best.difficulty !== "easy") {
+    return { puzzle: expandChallenge(best.puzzle, size, mode, pick), difficulty: best.difficulty };
+  }
+  const board = expand(best.puzzle, size, pick(0x100000000));
+  return { puzzle: withLines(board, mode, pick(0x100000000)), difficulty: best.difficulty };
 }
 
 export function chooseColorPuzzle(
   size: BoardSize, count: ColorCount, difficulty: Difficulty, mode: LineMode, colorless: boolean, mystery: boolean,
   previous?: ColorPuzzle,
-): ColorPuzzle {
-  const base = paddedColorPuzzle(size, count, difficulty, mode, colorless, mystery);
+): ColorPuzzle & { difficulty: Difficulty } {
+  const { puzzle: base, difficulty: actual } = generate(size, count, difficulty, mode, colorless);
   const sources = orientedSources(size, { rotations: Math.floor(Math.random() * 4), flip: Math.random() < 0.5 });
   const palette = shuffle(colors.slice(0, count), Math.random);
   if (previous?.size === size && sources.every((cell, index) => palette[base.solution[cell]] === previous.solution[index])) {
@@ -72,84 +171,10 @@ export function chooseColorPuzzle(
     return line.mode === "count" ? { ...line, color: palette[line.color] } : line;
   });
   const puzzle = {
-    ...base, solution, lines,
+    ...base, solution, lines, difficulty: actual,
     initial: sources.map((cell, index) => base.initial[cell] === allColors(count) ? allColors(count) : colorBit(solution[index])),
     numbers: sources.map((cell) => base.numbers[cell]),
-    mystery: sources.map((cell) => base.mystery[cell]),
+    mystery: sources.map((cell) => mystery && base.numbers[cell] === null && knownColor(base.initial[cell]) !== undefined),
   };
-  return mystery ? addMysteries(puzzle, difficulty, shuffle(sources, Math.random)) : puzzle;
-}
-
-function paddedColorPuzzle(
-  size: BoardSize, count: ColorCount, difficulty: Difficulty, mode: LineMode, colorless: boolean, mystery: boolean,
-): ColorPuzzle {
-  const { layout: [layout, given, marks, positions], seed, paddingStyle } = getColorExpansion(size, count, difficulty, colorless, mode);
-  let state = seed;
-  function random() {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-    return state / 4294967296;
-  }
-  const palette = shuffle(colors.slice(0, count), random);
-  const offsetRow = Math.floor(random() * (size - 3));
-  const offsetColumn = Math.floor(random() * (size - 3));
-  const transform = Math.floor(random() * 8);
-  function position(row: number, column: number) {
-    if (transform & 1) [row, column] = [column, row];
-    if (transform & 2) row = 3 - row;
-    if (transform & 4) column = 3 - column;
-    return (row + offsetRow) * size + column + offsetColumn;
-  }
-  const solution = Array.from({ length: size ** 2 }, () => palette[Math.floor(random() * count)]);
-  const initial = solution.map(colorBit);
-  const clues = Array<string>(solution.length).fill(".");
-  [...layout].forEach((digit, cell) => {
-    const target = position(Math.floor(cell / 4), cell % 4);
-    solution[target] = palette[Number(digit)];
-    initial[target] = given[cell] === "o" ? colorBit(solution[target]) : allColors(count);
-    clues[target] = marks[cell];
-  });
-  if (paddingStyle !== 0) {
-    const outside = (row: number, column: number) => row < offsetRow || row >= offsetRow + 4
-      || column < offsetColumn || column >= offsetColumn + 4;
-    solution.forEach((_, cell) => {
-      const row = Math.floor(cell / size);
-      const column = cell % size;
-      if (!outside(row, column)) return;
-      const projectedRow = Math.min(offsetRow + 3, Math.max(offsetRow, row));
-      const projectedColumn = Math.min(offsetColumn + 3, Math.max(offsetColumn, column));
-      const extension = solution[projectedRow * size + projectedColumn];
-      const distance = Math.abs(row - projectedRow) + Math.abs(column - projectedColumn);
-      const color = paddingStyle === 1 ? (extension + distance) % count : (extension + 1) % count;
-      solution[cell] = colors[color];
-      initial[cell] = colorBit(solution[cell]);
-    });
-  }
-  const numbers = clues.map((mark, cell) => mark === "." || (mark === "+" && mystery) ? null : sameColorCount(size, solution, cell));
-  const lines: ColorLine[] = [];
-  function addLine(axis: ColorLine["axis"], index: number, color: Color) {
-    if (mode === "none") return;
-    const clue = mode === "count" ? { axis, index, mode, color } : { axis, index, mode };
-    lines.push({ ...clue, value: colorLineValue(clue, lineCells(size, clue).map((cell) => solution[cell])) });
-  }
-  for (const match of positions.matchAll(/([rc])(\d)(\d)?/g)) {
-    const [, axis, digit, color] = match;
-    const index = Number(digit);
-    const start = axis === "r" ? position(index, 0) : position(0, index);
-    const next = axis === "r" ? position(index, 1) : position(1, index);
-    const row = Math.floor(start / size);
-    if (row === Math.floor(next / size)) addLine("row", row, palette[Number(color ?? 0)]);
-    else addLine("column", start % size, palette[Number(color ?? 0)]);
-  }
-  if (mode !== "none") {
-    const { min } = lineClueCountRange(size);
-    for (const axis of ["row", "column"] as const) {
-      const current = lines.filter((clue) => clue.axis === axis).length;
-      const candidates = shuffle(Array.from({ length: size }, (_, index) => index), random)
-        .filter((index) => !lines.some((line) => line.axis === axis && line.index === index))
-        .sort((a, b) => Number(lineCells(size, { axis, index: a }).some((cell) => initial[cell] === allColors(count)))
-          - Number(lineCells(size, { axis, index: b }).some((cell) => initial[cell] === allColors(count))));
-      for (const index of candidates.slice(0, Math.max(0, min - current))) addLine(axis, index, palette[0]);
-    }
-  }
-  return { size, count, solution, initial, numbers, lines, mystery: clues.map((mark) => mystery && mark === "+") };
+  return puzzle;
 }

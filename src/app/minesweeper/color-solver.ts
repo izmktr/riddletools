@@ -121,6 +121,41 @@ function propagate(domains: number[], constraints: readonly Constraint[]): boole
   return true;
 }
 
+function findModel(cells: readonly number[], constraints: readonly Constraint[], domains: number[], preferred?: readonly Color[]): number[] | undefined {
+  if (!propagate(domains, constraints)) return;
+  let cell: number | undefined;
+  let smallest = Infinity;
+  for (const index of cells) {
+    const mask = domains[index];
+    if ((mask & (mask - 1)) === 0) continue;
+    const count = colors.filter((color) => mask & colorBit(color)).length;
+    if (count >= smallest) continue;
+    cell = index;
+    smallest = count;
+    if (count === 2) break;
+  }
+  if (cell === undefined) return domains;
+  const index = cell;
+  const mask = domains[index];
+  function tryColor(bit: number) {
+    if (!(mask & bit)) return;
+    const next = [...domains];
+    next[index] = bit;
+    return findModel(cells, constraints, next, preferred);
+  }
+  const first = preferred ? colorBit(preferred[cell]) : 0;
+  if (first) {
+    const found = tryColor(first);
+    if (found) return found;
+  }
+  for (const color of colors) {
+    const bit = colorBit(color);
+    if (bit === first) continue;
+    const found = tryColor(bit);
+    if (found) return found;
+  }
+}
+
 function deduceGroup(initial: readonly number[], constraints: readonly Constraint[], result: number[]) {
   // Each projection is exact for one clue; combinations may need a search to rule out a color.
   if (constraints.length === 1) {
@@ -129,24 +164,11 @@ function deduceGroup(initial: readonly number[], constraints: readonly Constrain
     return;
   }
   const cells = [...new Set(constraints.flatMap((clue) => clue.cells))];
-  function model(domains: number[]): number[] | undefined {
-    if (!propagate(domains, constraints)) return;
-    const cell = cells.find((index) => knownColor(domains[index]) === undefined);
-    if (cell === undefined) return domains;
-    for (const color of colors) {
-      const bit = colorBit(color);
-      if (!(domains[cell] & bit)) continue;
-      const next = [...domains];
-      next[cell] = bit;
-      const found = model(next);
-      if (found) return found;
-    }
-  }
   const domains = [...initial];
   if (!propagate(domains, constraints)) throw new Error("Inconsistent color clues");
   for (const cell of cells) result[cell] &= domains[cell];
   if (cells.every((cell) => knownColor(domains[cell]) !== undefined)) return;
-  const support = model([...domains]);
+  const support = findModel(cells, constraints, [...domains]);
   if (!support) throw new Error("Inconsistent color clues");
   for (const cell of cells) {
     for (const color of colors) {
@@ -154,7 +176,7 @@ function deduceGroup(initial: readonly number[], constraints: readonly Constrain
       if (!(result[cell] & bit) || (support[cell] & bit)) continue;
       const next = [...domains];
       next[cell] = bit;
-      const found = model(next);
+      const found = findModel(cells, constraints, next);
       if (!found) result[cell] &= ~bit;
       else for (const index of cells) support[index] |= found[index];
     }
@@ -166,7 +188,7 @@ function* clueGroups(
   domains: readonly number[],
   numbers: readonly (number | null)[],
   lines: readonly ColorLine[],
-  maxClues?: 2 | 3,
+  maxClues?: 1 | 2 | 3,
 ) {
   const constraints = numbers.flatMap((value, cell) => value === null ? [] : [numberConstraint(size, cell, value)])
     .concat(lines.map((line) => lineConstraint(size, line)))
@@ -205,14 +227,33 @@ function* clueGroups(
   }
 }
 
+// Long line clues can connect most of a large board into one search.
+// Resolve cheap local consequences before branching across that component.
+export function reduceLocalClues(size: BoardSize, domains: readonly number[], numbers: readonly (number | null)[], max: 2 | 3 = 3) {
+  if (size < 6 || numbers.filter(value => value !== null).length < 2) return domains;
+  let current = domains;
+  for (let limit: 1 | 2 | 3 = 1; ; ) {
+    const next = inferColors(size, current, numbers, [], limit, limit !== 1);
+    if (next.some((mask, i) => mask !== current[i])) {
+      current = next;
+      limit = 1;
+    } else if (limit === max) {
+      return current;
+    } else {
+      limit = limit === 1 ? 2 : 3;
+    }
+  }
+}
+
 export function inferColors(
   size: BoardSize,
   domains: readonly number[],
   numbers: readonly (number | null)[],
   lines: readonly ColorLine[],
-  maxClues?: 2 | 3,
+  maxClues?: 1 | 2 | 3,
   firstDeduction = false,
 ): number[] {
+  if (maxClues === undefined) domains = reduceLocalClues(size, domains, numbers);
   const result = [...domains];
   for (const group of clueGroups(size, domains, numbers, lines, maxClues)) {
     deduceGroup(domains, group, result);
@@ -220,4 +261,25 @@ export function inferColors(
   }
   if (result.some((mask) => !mask)) throw new Error("Inconsistent color clues");
   return result;
+}
+
+export function isUniqueColoring(
+  size: BoardSize, domains: readonly number[], numbers: readonly (number | null)[], lines: readonly ColorLine[], solution: readonly Color[],
+): boolean {
+  domains = reduceLocalClues(size, domains, numbers);
+  const unresolved = new Set(domains.flatMap((mask, cell) => knownColor(mask) === undefined ? [cell] : []));
+  for (const group of clueGroups(size, domains, numbers, lines)) {
+    const cells = [...new Set(group.flatMap((clue) => clue.cells))].filter((cell) => unresolved.has(cell));
+    const known = [...domains];
+    for (const cell of cells) {
+      unresolved.delete(cell);
+      const bit = colorBit(solution[cell]);
+      const alternative = [...known];
+      alternative[cell] &= ~bit;
+      // A second solution is enough to reject the candidate board.
+      if (findModel(cells, group, alternative, solution)) return false;
+      known[cell] = bit;
+    }
+  }
+  return unresolved.size === 0;
 }
