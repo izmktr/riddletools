@@ -1,3 +1,4 @@
+import { loopNeighborhoods, narrowLoop } from "./loop";
 import { colorBit, colors, lineConstraint, numberConstraint, propagate, type Constraint } from "./color-solver";
 import type { ColorPuzzle } from "./color-puzzles";
 import { getLinePatterns, lineCells, type LineClue } from "./line-clues";
@@ -10,7 +11,7 @@ export const placements = {
   short: ["三連禁止", "縦・横・斜めのどの方向にも3個以上連続しません。"],
   connected: ["ひとつなぎ", "縦・横・斜めをたどって、すべてがひとつにつながります。"],
   horizontal: ["横隣", "左右の少なくとも一方に次の色があります。"],
-  loop: ["環状", "各マスの周囲8マスに同じ対象がちょうど2個あり、全体で1つの輪を作ります。"],
+  loop: ["環状", "4マス以上で内側に1マス以上を囲む輪を1つ作ります。直進・90度・135度のみ。直角の角を横切る斜めは数えません。"],
   knight: ["桂馬禁止", "縦に2マス・横に1マス、または縦に1マス・横に2マス離れた位置に同じ対象を置けません。"],
   groups: ["同じ塊", "縦横でつながる塊はすべて同じ大きさです。2・3・4個のどれかを推理します。斜めは別の塊です。"],
 } as const;
@@ -39,6 +40,7 @@ export function placementConstraints(size: BoardSize, rules: readonly Placement[
     lineCells(size, { axis: "row", index }), lineCells(size, { axis: "column", index }),
   ]);
   const constraints: Constraint[] = [];
+  const loop = rules.includes("loop") ? loopNeighborhoods(size) : undefined;
   rules.forEach((rule, color) => {
     if (rule === "none") return;
     const bit = 1 << color;
@@ -108,21 +110,7 @@ export function placementConstraints(size: BoardSize, rules: readonly Placement[
           }
         });
       } else if (rule === "connected" || rule === "loop") {
-        if (rule === "loop") {
-          // A connected finite graph of degree two is a single cycle.
-          for (const i of cells) {
-            if (!possible(i)) continue;
-            const adjacent = around[i];
-            const degree = adjacent.filter(fixed).length;
-            const capacity = adjacent.filter(possible).length;
-            if (degree > 2 || capacity < 2) next[i] &= ~bit;
-            if (!fixed(i)) continue;
-            for (const j of adjacent) {
-              if (degree === 2 && !fixed(j)) next[j] &= ~bit;
-              if (capacity === 2 && possible(j)) next[j] &= bit;
-            }
-          }
-        }
+        if (rule === "loop" && loop && !narrowLoop(sides, loop, fixed, possible, next, bit)) return fail();
         const first = cells.find(fixed);
         if (first === undefined) return cells.some(possible) ? next : fail();
         const reachable = component(first, around, possible);

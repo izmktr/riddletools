@@ -44,17 +44,31 @@ test("横隣は左右だけを参照し、行をまたがず最後の色から�
   expect(propagate(reverse, placementConstraints(4, ["horizontal", "none"]))).toBe(true);
 });
 
-test("環状では斜めの輪を許可し、端点、分岐、離れた複数の輪を除外する", () => {
+test("環状は内側のあるひし形・直角の四角形・斜めと直角を含む輪を許可する", () => {
+  expect(accepts("loop", ["###.","#.#.","###.","...."])).toBe(true);
+  expect(accepts("loop", ["###.","#..#","###.","...."])).toBe(true);
   expect(accepts("loop", [".#..","#.#.",".#..","...."])).toBe(true);
+});
+
+test("環状は単独、45度を含む三角形、内側のない輪、端点、分岐を許可しない", () => {
+  expect(accepts("loop", ["....","..#.","....","...."])).toBe(false);
+  expect(accepts("loop", ["##..","#...","....","...."])).toBe(false);
+  expect(accepts("loop", ["###.","#.#.","####","...."])).toBe(false);
   expect(accepts("loop", [".#..","#.#.","....","...."])).toBe(false);
   expect(accepts("loop", ["##..","##..","....","...."])).toBe(false);
   expect(accepts("loop", ["##..","#...","...#","..##"])).toBe(false);
+  const two = [".#....", "#.#...", ".#....", "....#.", "...#.#", "....#."];
+  const masks = [...two.join("")].map(c => c === "#" ? 1 : 2);
+  expect(propagate(masks, placementConstraints(6, ["loop"]))).toBe(false);
+});
+
+test("環状が盤面の角を通ると縦横の隣が確定し、斜めは除外される", () => {
   const masks = Array(16).fill(3);
-  masks[0] = masks[1] = 1;
-  masks[4] = 2;
+  masks[0] = 1;
   expect(propagate(masks, placementConstraints(4, ["loop"]))).toBe(true);
-  expect(masks[5]).toBe(1);
-  expect(masks[2]).toBe(2);
+  expect(masks[1]).toBe(1);
+  expect(masks[4]).toBe(1);
+  expect(masks[5]).toBe(2);
 });
 
 test("桂馬禁止で中央から8方向を否定し、端からは盤内のみに限定する", () => {
