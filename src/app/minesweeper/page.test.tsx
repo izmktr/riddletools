@@ -499,6 +499,82 @@ function makeColorBoard(sample = 0.99) {
   }
 }
 
+describe("タッチ操作での色の除外", () => {
+  const get = (name: string) => screen.getByRole("button", { name });
+  function tap(name: string, pointerType = "touch") {
+    const button = get(name);
+    const down = new Event("pointerdown", { bubbles: true });
+    Object.defineProperty(down, "pointerType", { value: pointerType });
+    fireEvent(button, down);
+    fireEvent.click(button, { detail: 1 });
+  }
+  const wait = (ms: number) => act(() => { jest.advanceTimersByTime(ms); });
+  beforeEach(() => { jest.useFakeTimers(); });
+  afterEach(() => { jest.useRealTimers(); });
+
+  test("未確定の数字をダブルタップしても塗りやミスが発生せず、単発タップでは塗る", () => {
+    render(<MinesweeperPage />);
+    startColorBoard(3, true);
+    tap("緑");
+    tap("1行2列: 無色、3");
+    wait(150);
+    tap("1行2列: 無色、3");
+    wait(300);
+    expect(get("1行2列: 無色、3、緑×")).toBeVisible();
+    expect(screen.getByText("ミス: 0回")).toBeVisible();
+    tap("赤");
+    tap("1行2列: 無色、3、緑×");
+    expect(get("1行2列: 無色、3、緑×")).toBeVisible();
+    wait(250);
+    expect(get("1行2列: 赤、3")).toBeVisible();
+  });
+
+  test("色を再タップすると連続で即時除外でき、再タップや色の変更で解除される", () => {
+    render(<MinesweeperPage />);
+    startColorBoard(3, true);
+    tap("緑");
+    tap("緑");
+    expect(screen.getByText("緑× 連続否定モード")).toBeVisible();
+    tap("1行1列: 無色");
+    tap("1行2列: 無色、3");
+    expect(get("1行1列: 無色、緑×")).toBeVisible();
+    expect(get("1行2列: 無色、3、緑×")).toBeVisible();
+    tap("緑");
+    expect(screen.queryByText(/緑× 連続否定モード/)).toBeNull();
+    tap("緑");
+    tap("赤");
+    expect(screen.queryByText(/× 連続否定モード/)).toBeNull();
+    tap("1行1列: 無色、緑×");
+    tap("1行2列: 無色、3、緑×");
+    wait(300);
+    expect(get("1行1列: 赤")).toBeVisible();
+    expect(get("1行2列: 赤、3")).toBeVisible();
+  });
+
+  test("マウスでは選択色を繰り返し押しても左クリックで即座に塗れる", () => {
+    render(<MinesweeperPage />);
+    startColorBoard(3, true);
+    tap("赤", "mouse");
+    tap("赤", "mouse");
+    tap("1行1列: 無色", "mouse");
+    expect(get("1行1列: 赤")).toBeVisible();
+    expect(screen.queryByText(/× 連続否定モード/)).toBeNull();
+  });
+
+  test("行列のダブルタップで一括確定し、新しい盤面に保留中の塗りを持ち越さない", () => {
+    render(<MinesweeperPage />);
+    startColorBoard(2);
+    tap("4行の赤の数: 4");
+    tap("4行の赤の数: 4");
+    expect(get("4行1列: 赤")).toBeVisible();
+    tap("2行1列: 無色");
+    makeColorBoard(0.97);
+    wait(300);
+    expect(get("2行1列: 無色")).toBeVisible();
+    expect(screen.getByText("ミス: 0回")).toBeVisible();
+  });
+});
+
 test("確定したマスは同じ色でも右クリックとShiftクリックでミスにならない", () => {
   render(<MinesweeperPage />);
   startColorBoard(3, true);
@@ -572,6 +648,38 @@ test("行と列の指定色がそろったらダブルクリックで残りに×
   expect(get("4行4列: 無色、緑×")).toBeVisible();
   fireEvent.doubleClick(column);
   expect(get("1行4列: 青、0")).toBeVisible();
+  expect(screen.getByText("ミス: 0回")).toBeVisible();
+});
+
+test("ブロック数で行の一部を塗って×を付け、交差する列ではその×も使える", () => {
+  render(<MinesweeperPage />);
+  fireEvent.click(screen.getByRole("button", { name: "追加ルール" }));
+  fireEvent.change(screen.getByLabelText("盤面サイズ"), { target: { value: "5" } });
+  fireEvent.change(screen.getByLabelText("カラーモード"), { target: { value: "3" } });
+  const worker = { postMessage: jest.fn(), terminate: jest.fn() } as unknown as Worker;
+  jest.mocked(createColorWorker).mockReturnValueOnce(worker);
+  fireEvent.change(screen.getByLabelText("行列"), { target: { value: "blocks" } });
+  const initial = Array(25).fill(7);
+  initial[0] = initial[2] = 1;
+  initial[4] = initial[8] = 2;
+  const data = {
+    size: 5, count: 3, difficulty: "easy", initial, numbers: Array(25).fill(null),
+    mystery: Array(25).fill(false),
+    solution: initial.map((_, i) => i === 4 || i === 8 || i === 18 ? 1 : i === 13 ? 2 : 0),
+    lines: [{ axis: "row", index: 0, mode: "blocks", value: 2 },
+      { axis: "column", index: 3, mode: "blocks", value: 5 }],
+  };
+  act(() => worker.onmessage!(new MessageEvent("message", { data })));
+  fireEvent.click(screen.getByRole("button", { name: "新しい盤面" }));
+  const get = (name: string) => screen.getByRole("button", { name });
+  fireEvent.doubleClick(get("1行のブロック: 2"));
+  expect(get("1行2列: 赤")).toBeVisible();
+  expect(get("1行4列: 無色、緑×")).toBeVisible();
+  expect(get("3行4列: 無色")).toBeVisible();
+  fireEvent.doubleClick(get("4列のブロック: 5"));
+  expect(get("1行4列: 赤")).toBeVisible();
+  expect(get("3行4列: 無色、青×")).toBeVisible();
+  expect(get("4行4列: 無色")).toBeVisible();
   expect(screen.getByText("ミス: 0回")).toBeVisible();
 });
 

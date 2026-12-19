@@ -142,6 +142,13 @@ test.each(["count", "blocks", "longest"] as const)("行列の%sと盤面の数�
   expect(inferCells(4, puzzle.initial, 2, [row]).mines).toEqual(new Set([0]));
 });
 
+test("ブロック数を満たす全配置に共通する地雷と安全マスだけを反映する", () => {
+  const visible = Array(49).fill(null);
+  visible[3] = visible[6] = 1;
+  const row = { axis: "row", index: 0, mode: "blocks", value: 3 } as const;
+  expect(inferUniqueLine(7, visible, row)).toEqual({ mines: new Set([0, 2]), safe: new Set([1]) });
+});
+
 test("最大長に達した旗の両側は残りの配置が未確定でも開ける", () => {
   const visible = Array(36).fill(null);
   visible[7] = visible[13] = "mine";
